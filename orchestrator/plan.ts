@@ -526,3 +526,29 @@ export function inSystemService(cgroup: string): boolean {
 export function startRemoves(current: string[], queued: string): string[] {
   return [queued, ...current.filter((l) => l.startsWith('agent-state:') && l !== 'agent-state:working')].filter((l, i, a) => a.indexOf(l) === i);
 }
+
+/* ---------- RTK ---------- */
+/** RTK runs these tools under its own name, whichever package runner the agent typed (`pnpm lint` → `rtk lint`). */
+const RTK_TOOLS = ['lint', 'tsc', 'vitest', 'playwright'];
+function rtkRules(rules: string): string[] {
+  return [...rules.matchAll(/Bash\(([^)]+)\)/g)].map((m) => m[1]).filter((c) => !/^rtk\b/.test(c)).flatMap((c) => {
+    const runner = /^(?:pnpm|npx)(?: exec)?(?: (\w+))?(?=:|$)/.exec(c);
+    const tools = !runner ? [] : !runner[1] ? RTK_TOOLS : RTK_TOOLS.filter((t) => t === runner[1]);
+    return [`rtk ${c}`, `rtk bypass ${c}`, ...tools.map((t) => `rtk ${t}:*`)].map((x) => `Bash(${x})`);
+  });
+}
+/**
+ * RTK (a Claude Code hook that condenses command output) rewrites `git diff` to `rtk git diff` before permissions are
+ * checked. So every command rule gets its rtk form too: without it allowed commands are refused, and, worse, denied
+ * ones would no longer match their deny rule. On a host without RTK the extra rules match nothing.
+ */
+export function withRtk(args: string[]): string[] {
+  let inRules = false;
+  return args.flatMap((a) => {
+    if (a.startsWith('--')) {
+      inRules = /^--(?:allowed-?tools|disallowed-?tools)(?:=|$)/i.test(a);
+      return [inRules && a.includes('=') ? [a, ...rtkRules(a)].join(',') : a];
+    }
+    return inRules ? [a, ...rtkRules(a)] : [a];
+  });
+}

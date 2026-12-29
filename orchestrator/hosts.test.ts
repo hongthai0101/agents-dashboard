@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_BUDGET, lostClaim, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs } from './plan';
+import { DEFAULT_BUDGET, lostClaim, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs, withRtk } from './plan';
 import { issueRunSettings, runSettingLabels } from '../shared/agents';
 import { isHuman, MC_MARK } from './context';
 import { reviewComment } from './reviewers';
@@ -136,4 +136,24 @@ describe('per-issue model and effort', () => {
   it('replaces a flag the repo arguments already set', () => expect(setArg(['-x', '--model', 'a', '--effort=high'], '--model', 'b')).toEqual(['-x', '--effort=high', '--model', 'b']));
   it("lets the issue's settings beat the repo's", () => expect(authorArgs(['--effort', 'medium', '--model', 'claude-opus-5-5'], { model: 'claude-haiku-5-5', effort: 'max' })).toEqual(['--effort', 'max', '--model', 'claude-haiku-5-5']));
   it("keeps the repo's settings when the issue has none", () => expect(authorArgs(['--effort', 'medium'], {})).toEqual(['--effort', 'medium']));
+});
+
+describe('withRtk', () => {
+  it('adds the rtk form of every allowed and denied command', () => {
+    expect(withRtk(['--allowedTools', 'Read', 'Bash(git diff:*)', '--disallowedTools', 'Edit', 'Bash(git push:*)', '--model', 'x'])).toEqual([
+      '--allowedTools', 'Read', 'Bash(git diff:*)', 'Bash(rtk git diff:*)', 'Bash(rtk bypass git diff:*)',
+      '--disallowedTools', 'Edit', 'Bash(git push:*)', 'Bash(rtk git push:*)', 'Bash(rtk bypass git push:*)', '--model', 'x']);
+  });
+  it('covers tools RTK names without their package runner', () => {
+    expect(withRtk(['--allowedTools', 'Bash(pnpm:*)'])).toEqual(expect.arrayContaining(['Bash(rtk lint:*)', 'Bash(rtk vitest:*)', 'Bash(rtk playwright:*)']));
+    const one = withRtk(['--allowedTools', 'Bash(npx playwright:*)']);
+    expect(one).toContain('Bash(rtk playwright:*)');
+    expect(one).not.toContain('Bash(rtk lint:*)');
+    expect(withRtk(['--allowedTools', 'Bash(pnpm lint:*)'])).toContain('Bash(rtk lint:*)');
+  });
+  it('handles rules in one string, and leaves rtk rules and other arguments alone', () => {
+    expect(withRtk(['--allowedTools=Bash(gh:*)'])).toEqual(['--allowedTools=Bash(gh:*),Bash(rtk gh:*),Bash(rtk bypass gh:*)']);
+    const same = ['--allowedTools', 'Bash(rtk read:*)', '--append-system-prompt', 'use Bash(git:*)', '--disallowedTools', 'Bash'];
+    expect(withRtk(same)).toEqual(same);
+  });
 });

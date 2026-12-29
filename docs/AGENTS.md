@@ -88,6 +88,10 @@ To run more agents than one machine can hold, run the same orchestrator on anoth
 - **Heartbeats.** Each host keeps its own `mc:orchestrator` issue (titled with the host). Mission Control merges them: the agents of every host, the slots of the hosts that are online, and each host's state.
 - **Decisions.** Any host's scribe adds to the one open `Record decisions from the maintainer's comments` PR. It looks the PR up on GitHub rather than trusting its own state, and never force-pushes over rows another host just pushed.
 
+### RTK
+
+If the host uses [RTK](https://github.com/rtk-ai/rtk) to condense command output, agents and reviewers use it too, through your own Claude Code hook. RTK turns `git diff` into `rtk git diff` before permissions are checked, so the orchestrator adds the `rtk` form of every command you allow or deny (`Bash(git:*)` also covers `rtk git` and `rtk bypass git`). Plain read commands such as `cat` and `grep` need no rule normally but do under RTK; add `Bash(rtk read:*)`, `Bash(rtk grep:*)` and the like to `claudeArgs`. Don't allow `Bash(rtk:*)`: it lets any command through, including denied ones.
+
 ## 3. Send work
 
 - **One issue:** click a backlog node. The Inspector checks its dependencies live. **Send to Claude** queues it, with an optional note for the agent and an optional **Model** and **Effort** for this issue alone (they add `mc:model:` and `mc:effort:` labels; **Repo default** adds none). An issue with its own setting says so in its agent box.

@@ -34,7 +34,7 @@ import {
   AGENT_STATES, Owner, Owners, QUEUED_LABEL, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
 } from '../shared/agents';
-import { BUSY, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, failingChecks, rankRepairs, repairTurn, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, startRemoves, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, checkBuckets, closingPr, codeChanged, inSystemService, prCi, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
+import { BUSY, withRtk, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, failingChecks, rankRepairs, repairTurn, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, startRemoves, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, checkBuckets, closingPr, codeChanged, inSystemService, prCi, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
 import { MC_MARK, appendDecisions, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
@@ -255,7 +255,7 @@ const quietMinutes = (p: string) => (existsSync(p) ? (Date.now() - statSync(p).m
 function claude(cwd: string, prompt: string, args: string[], tag: string, resume?: string | null): { pid: number | null; log: string } {
   const log = join(LOGS, `${tag}-${Date.now()}.log`);
   const fd = openSync(log, 'a');
-  const child = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(resume ? ['--resume', resume] : []), ...args], { cwd, detached: true, stdio: ['ignore', fd, fd] });
+  const child = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(resume ? ['--resume', resume] : []), ...withRtk(args)], { cwd, detached: true, stdio: ['ignore', fd, fd] });
   child.on('error', (e) => writeFileSync(log, JSON.stringify({ type: 'result', subtype: 'error_spawn', is_error: true, result: String(e) }) + '\n', { flag: 'a' }));
   child.unref();
   closeSync(fd);
