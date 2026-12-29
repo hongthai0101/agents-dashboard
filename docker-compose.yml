@@ -1,0 +1,27 @@
+# The web app. `npm run up` starts this and the orchestrator together; `docker compose up -d` starts only this.
+name: mission-control
+
+services:
+  web:
+    build: .
+    image: mission-control-web
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Fixed inside the container; PORT and MC_BIND from .env choose the address on this machine instead (below).
+      PORT: "8787"
+      MC_BIND: ""
+    ports:
+      # Local only by default: the server acts with your GitHub or GitLab token.
+      - "${MC_BIND:-127.0.0.1}:${PORT:-8787}:8787"
+    volumes:
+      # Local repository configs, so a change needs no rebuild.
+      - ./configs:/app/configs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6

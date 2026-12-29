@@ -136,6 +136,29 @@ npm run orchestrator -- --repo your-org/your-repo --checkout ~/code/your-repo
 Keep it running (tmux, a launchd agent or a systemd service). Mission Control's Orchestrator card shows it online
 within a minute. Then send an issue to Claude.
 
+### Or start everything with one command
+
+With Docker running, `npm run up` builds and starts the web app in a container and runs the orchestrator in the
+background on your machine. Set these in `.env` first (steps 1 and 3 still apply):
+
+```bash
+GITHUB_TOKEN=...
+MC_REPOS=your-org/your-repo
+MC_CHECKOUTS=~/code/your-repo     # comma separated for several; leave it out for the web app only
+```
+
+```bash
+npm run up        # http://localhost:8787; run it again after a change or a git pull
+npm run logs      # the web app and the orchestrators
+npm run down      # stops both; agents already at work finish their run and are picked up on the next start
+```
+
+- The orchestrator stays outside Docker because it uses your `gh`/`glab` and Claude Code sign-ins and your repository's
+  own tools.
+- After a reboot, run `npm run up` again: Docker brings the web app back, but not the orchestrator.
+- For GitLab repositories set `GITLAB_TOKEN`: the container can't use your `glab` sign-in.
+- The app listens on `127.0.0.1` only. To open it to your network set `MC_BIND=0.0.0.0` and `MC_PASSWORD`.
+
 ### 5. Deploy the web app (optional)
 
 Run it anywhere Node runs:
@@ -153,6 +176,7 @@ stored keys ([docs/CICD.md](docs/CICD.md)). `GET /healthz` answers without sign-
 | Command | |
 |---|---|
 | `npm run demo` | Sample backlog, no token needed |
+| `npm run up` / `down` / `logs` | Web app in Docker plus the orchestrators in `MC_CHECKOUTS`: start, stop, follow the logs |
 | `npm run dev` | API + Vite dev server with hot reload |
 | `npm run orchestrator -- --repo owner/name --checkout path` | Run agents for a repository ([docs/AGENTS.md](docs/AGENTS.md)) |
 | `npm test` | Unit tests (Vitest) |
