@@ -3,8 +3,8 @@
  * index.ts gathers observations, calls these, and carries out what they return.
  */
 import type { AgentState, ReviewKind, Verdict } from '../shared/agents';
-import { REVIEW_KINDS, agentThread, owner, type ThreadComment } from '../shared/agents';
-import { shouldRerun } from './autopilot';
+import { REVIEW_KINDS, Owners, agentThread, owner, type ThreadComment } from '../shared/agents';
+import { globToRegExp, shouldRerun } from './autopilot';
 import { forge, prRef } from '../shared/forge';
 
 export interface Run {
@@ -25,7 +25,8 @@ export interface Run {
   pr: number | null;
   /** PR head commit the current reviews are for. */
   reviewedSha: string | null;
-  reviews: Partial<Record<ReviewKind, { pid: number | null; log: string; verdict: Verdict; findings?: Finding[] }>>;
+  /** `sha`: the commit a verdict was given on. `kept`: why no reviewer ran for it (reviewsToRun). */
+  reviews: Partial<Record<ReviewKind, { pid: number | null; log: string; verdict: Verdict; findings?: Finding[]; sha?: string; kept?: string }>>;
   note?: string;
   /** Every review verdict so far, so later rounds' fresh reviewers know what was already found. */
   history?: { round: number; kind: ReviewKind; verdict: Verdict; findings: Finding[] }[];
@@ -36,6 +37,8 @@ export interface Run {
   peNotes?: string[];
   /** The author already got its one "you stopped without a PR" nudge since the maintainer last answered. */
   nudged?: boolean;
+  /** The author's process that was stopped for hanging (no output for `hungMinutes`), so it is stopped once and resumed once. */
+  hungStopped?: number | null;
   /** Claude's usage limit stopped the author: resume its session once the limit resets. */
   limitResume?: boolean;
   /** Claude runs for this issue since the maintainer last replied, review rounds per head commit, and a railguard stop. */
@@ -46,6 +49,8 @@ export interface Run {
   fastLaned?: boolean;
   /** This run holds the repair queue's lock (the mc:repairing label). */
   repairing?: boolean;
+  /** When this run took its repair lane (ms since the epoch). */
+  repairingSince?: number;
   /** The reviewed head the orchestrator asked GitHub to merge the base branch into, and the synced head it announced. */
   syncFrom?: string;
   /** Heads whose reviewers were started again after one hung (once per head). */
@@ -57,6 +62,14 @@ export interface Run {
   rerun?: { sha: string; checks: string[] };
   /** Why auto-merge last held this PR, as noted. */
   mergeWhy?: string;
+  /** The head commit already added to the merge queue, so it is added once, and when (ms). */
+  queuedSha?: string;
+  queuedAt?: number;
+  /** The head the merge queue took out once already and that went back to the agent, so a second ejection stops for the maintainer. */
+  ejectedSha?: string;
+  /** The mission-control/reviews status last written for this run's PR (`<sha>:<state>`), and when (outside.ts). */
+  reviewStatus?: string;
+  reviewStatusAt?: number;
 }
 export interface Finding { title: string; detail: string; where?: string }
 
@@ -65,6 +78,8 @@ export interface Observation {
   authorAlive: boolean;
   /** Final result line of the author's log, once its claude process has finished. */
   authorResult: AuthorResult | null;
+  /** When the author's log was last written: when its result came, for reading a usage-limit reset. */
+  authorResultAt?: number | null;
   /** The agent's latest agent-question comment on the issue that the maintainer hasn't answered yet. */
   question?: string | null;
   /** Minutes since the author's log last changed. */
@@ -85,30 +100,43 @@ export interface Observation {
   /** Claude's usage limit stopped a run: when it resets (ms), and which reviewers it stopped. */
   limitedUntil?: number | null;
   limitedReviews?: ReviewKind[];
+  /** The log of a reviewer the limit stopped: it names the Claude account that is limited (tokens.ts). */
+  limitedLog?: string | null;
   /** Nobody holds the issue's claim any more (no assignee, no in-progress label): the agent ran release.sh. */
   released?: boolean;
+  /** The maintainer paused the issue (mc:paused). */
+  paused?: boolean;
+  /** GitHub's merge queue took the queued head out without merging it: the checks that failed in its queue run, and a log excerpt. */
+  ejected?: { checks: string[]; detail: string } | null;
 }
 export interface AuthorResult { ok: boolean; sessionId: string | null; text: string; /** Commands the agent's session refused to run. */ denied?: string[] }
-export interface Limits { maxFixRounds: number; stallMinutes: number }
+export interface Limits { maxFixRounds: number; stallMinutes: number; /** Stop an author silent this long (0 or unset: never). */ hungMinutes?: number }
 
 export type Action =
   | { do: 'state'; state: AgentState; note?: string; /** This note announces the synced head with this sha. */ synced?: string }
   | { do: 'review'; sha: string; restart?: boolean }
-  | { do: 'resume'; prompt: string; nextRound: boolean; nudge?: boolean; /** A fix for a failing PR: waits its turn in the repair queue. */ repair?: boolean }
+  | { do: 'resume'; prompt: string; nextRound: boolean; nudge?: boolean; /** A fix for a failing PR: waits its turn in the repair queue. */ repair?: boolean; /** The merge queue took this head out: it goes to the agent at once. */ eject?: string }
   | { do: 'record-reviews'; results: Partial<Record<ReviewKind, { verdict: 'pass' | 'fail'; findings: Finding[] }>> }
   | { do: 'sync'; sha: string }
   | { do: 'carry'; sha: string }
   | { do: 'rerun'; sha: string; checks: string[] }
   | { do: 'flake'; checks: string[] }
-  | { do: 'finish'; note?: string };
+  | { do: 'stop-author'; note: string }
+  | { do: 'finish'; note?: string; /** What the host log says instead of "released without a PR". */ log?: string };
 
 /** Decide the next steps for one running issue. */
 export function step(run: Run, o: Observation, lim: Limits): Action[] {
   if (o.issueClosed || o.pr?.state === 'merged') return [{ do: 'finish' }];
+  // A paused issue gives its slot back once its agent has stopped. Its branch and PR stay; queue it again to resume.
+  // Checked before a closed PR: a run in needs-you whose PR was closed would otherwise hold its slot forever.
+  if (o.paused && !o.authorAlive) return [{ do: 'finish', log: 'paused', note: `${Owners()} paused this issue, so its run ended and its slot is free.${o.pr?.state === 'open' ? ` ${prRef(o.pr.number)} stays open and isn't merged on its own.` : ''} Its branch stays. To resume, remove \`mc:paused\` and send it to Claude again.` }];
   if (o.pr?.state === 'closed') return run.state === 'needs-you' ? [] : [{ do: 'state', state: 'needs-you', note: `${prRef(o.pr.number)} was closed without merging.` }];
 
   // The author agent is still running.
   if (o.authorAlive) {
+    // A session silent this long is hung (a tool call can't run that long): stop it, so its PR goes on to review and CI
+    // fixes, or it gets its one nudge. Claude Code's Bash tool times out after 10 minutes at most.
+    if (lim.hungMinutes && o.quietMinutes >= lim.hungMinutes) return [{ do: 'stop-author', note: `No output for ${Math.round(o.quietMinutes)} minutes, so its session was stopped as hung. ${run.pr ? `PR #${run.pr} goes on to review and CI fixes.` : 'It gets one nudge to finish.'}` }];
     if (o.quietMinutes >= lim.stallMinutes && run.state !== 'stalled') return [{ do: 'state', state: 'stalled', note: `No output for ${Math.round(o.quietMinutes)} minutes.` }];
     if (o.quietMinutes < lim.stallMinutes && run.state === 'stalled') return [{ do: 'state', state: run.round ? 'fixing' : 'working' }];
     return [];
@@ -122,11 +150,14 @@ export function step(run: Run, o: Observation, lim: Limits): Action[] {
     if (run.state === 'needs-you') return released ?? [];
     const res = o.authorResult;
     if (res?.denied?.length) {
+      // Most refusals come from how a command was written or from a background helper, not from a missing grant:
+      // one retry with how to work without them, then the maintainer.
+      if (!run.nudged) return [{ do: 'resume', nextRound: false, nudge: true, prompt: deniedPrompt(res.denied) }];
       return [{ do: 'state', state: 'needs-you', note: `The agent's session refused to run ${res.denied.map((d) => '`' + d + '`').join(', ')}, so it couldn't finish. Allow these commands in the repo's \`agents.claudeArgs\` (or \`.claude/settings.json\`), then reply here to resume it.${lastWords(res)}` }];
     }
     if (o.question) return [{ do: 'state', state: 'needs-you', note: `The agent has a question:\n\n${quote(o.question)}\n\nReply on this issue to answer it; the agent resumes with your answer.` }];
     if (released) return released;
-    if (res?.ok && !run.nudged) return [{ do: 'resume', nextRound: false, nudge: true, prompt: nudgePrompt(run.issue) }];
+    if ((res?.ok || (run.hungStopped != null && run.hungStopped === run.pid)) && !run.nudged) return [{ do: 'resume', nextRound: false, nudge: true, prompt: nudgePrompt(run.issue) }];
     return [{ do: 'state', state: 'needs-you', note: (res?.ok === false ? 'The agent stopped with an error.' : 'The agent stopped without opening a pull request.') + lastWords(res) }];
   }
 
@@ -153,6 +184,13 @@ export function step(run: Run, o: Observation, lim: Limits): Action[] {
 
   const failed = REVIEW_KINDS.filter((k) => (results[k]?.verdict ?? run.reviews[k]?.verdict) === 'fail');
   const conflict = !!o.conflict;
+  // The merge queue took a ready head out (its queue run failed on top of the base branch and the PRs ahead of it).
+  // Nothing else would notice: the PR still looks green and ready. It goes to the agent now, outside the repair queue;
+  // a second ejection of the same head stops for the maintainer.
+  if (o.ejected && run.state === 'ready' && !failed.length) {
+    if (run.ejectedSha === sha) return [...acts, { do: 'state', state: 'needs-you', note: `The merge queue took PR #${o.pr.number} out again on the same commit${o.ejected.checks.length ? ` (${o.ejected.checks.join(', ')})` : ''}, after the agent looked at the first failure.` }];
+    return [...acts, { do: 'resume', nextRound: false, eject: sha, prompt: ejectPrompt(run.issue, o.pr.number, o.ejected) }];
+  }
   // A reviewed PR whose CI reruns after the orchestrator merged the base branch in stays ready (its slot stays free).
   if (!failed.length && o.ci === null && !conflict) return run.state === 'reviewing' || run.state === 'ready' ? acts : [...acts, { do: 'state', state: 'reviewing', note: 'Reviews passed; waiting for CI.' }];
   const ciRed = !!o.ci && !o.ci.ok;
@@ -180,7 +218,9 @@ export function step(run: Run, o: Observation, lim: Limits): Action[] {
     return [...acts, { do: 'state', state: 'needs-you', note: `Still failing after ${run.round} fix rounds: ${[...failed.map((k) => k + ' review'), ...(ciRed ? ['CI'] : []), ...(conflict ? ['merge conflict'] : [])].join(', ')}.` }];
   }
   const all = { ...Object.fromEntries(REVIEW_KINDS.map((k) => [k, run.reviews[k]?.findings ? { verdict: run.reviews[k]!.verdict, findings: run.reviews[k]!.findings } : undefined])), ...results };
-  return [...acts, { do: 'resume', nextRound: realFailure, repair: true, prompt: fixPrompt(run.issue, o.pr.number, all as typeof results, failed, ciRed ? o.ci!.failing : [], conflict) }];
+  // A conflict alone goes to the agent at once: it is mechanical, and waiting for a repair lane (or for a red base branch to
+  // turn green) only lets it go stale. Failed reviews and red CI still take their turn in the repair queue.
+  return [...acts, { do: 'resume', nextRound: realFailure, repair: realFailure, prompt: fixPrompt(run.issue, o.pr.number, all as typeof results, failed, ciRed ? o.ci!.failing : [], conflict) }];
 }
 
 /**
@@ -229,6 +269,11 @@ function lastWords(res: AuthorResult | null): string {
   const t = res?.text?.trim();
   return t ? `\n\nThe agent's last message:\n\n${quote(t.length > 3_000 ? t.slice(0, 3_000) + '\n…' : t)}` : '';
 }
+/** The one retry after refused commands: what was refused, and how to go on without asking for more permissions. */
+export function deniedPrompt(denied: string[]): string {
+  return `Your session refused to run ${denied.map((d) => '`' + d + '`').join(', ')}, so you stopped. Carry on without them: never start a subagent with \`run_in_background\` (a background helper can't ask for permissions, so its commands are refused; run helpers in the foreground or do the work yourself), write each shell command on its own inside your worktree (no \`VAR=...;\` prefix, no \`;\` chains, no \`cd\` outside it), and read files with the Read and Grep tools instead of shell commands. Then finish the issue as before.`;
+}
+
 export function nudgePrompt(issue: number): string {
   return `You stopped without opening a pull request. If the work is done, run the checks, push, and open the PR now (it must say "Closes #${issue}"), then post an "agent-log:" comment on the issue saying what you did. If the issue says not to open a PR (a review or research task), finish what its "Done when" asks, then release it with \`scripts/agent/release.sh ${issue}\`. If something blocks you, post an "agent-question:" comment on the issue that says exactly what you need from ${owner()}, then stop.`;
 }
@@ -236,6 +281,62 @@ export function nudgePrompt(issue: number): string {
 /** The latest agent-question comment that no hand-written comment from the maintainer has answered yet. */
 export function openQuestion(cs: ThreadComment[]): string | null {
   return agentThread(cs).question?.body ?? null;
+}
+
+/** What the author is asked to do when the merge queue took its PR out. */
+export function ejectPrompt(issue: number, pr: number, e: { checks: string[]; detail: string }): string {
+  return [
+    `GitHub's merge queue took PR #${pr} (issue #${issue}) out without merging it: its queue run, which tests the PR on top of the base branch and the PRs queued ahead of it, failed${e.checks.length ? ` on ${e.checks.join(', ')}` : ''}.`,
+    e.detail ? `\nFrom the failed queue run's log:\n\n\`\`\`\n${e.detail}\n\`\`\`` : '',
+    `\nFetch the base branch and merge it into your branch (never rebase or force-push). Find out whether the failure comes from this PR combined with what landed since (two migration heads, a changed shared signature, a test that now overlaps), and fix it. If the repo has a script for a mechanical fix (such as one that re-points a migration), use it. Run the checks the failure names, then push.`,
+    `If the failure has nothing to do with this PR (a flaky test, a runner problem), push nothing: reply on the PR with an "agent-reply:" comment saying why, and stop. The orchestrator then adds the PR to the queue again once.`,
+  ].join('\n');
+}
+
+/**
+ * Open issues the orchestrator may queue on its own when agent slots sit idle (agents.autoDispatch): not claimed, assigned,
+ * queued, paused, in an agent state, a parent, or carrying an excluded label; best first: next:N, then the milestone's
+ * number, then priority (P0 first), then the oldest issue. Blockers are checked by the caller.
+ */
+export function dispatchCandidates(issues: { number: number; labels: string[]; assignees: number; openSubIssues: number; milestone: number | null; milestoneTitle?: string | null; isPr?: boolean }[],
+  o: { exclude?: string[]; milestones?: string[] }): number[] {
+  const always = ['mc:queued', 'mc:paused', 'mc:orchestrator', 'mc:main-fix', 'mc:repairing', 'status:in-progress', 'type:design'];
+  const ex = new Set([...always, ...(o.exclude ?? [])]);
+  const prio = (ls: string[]) => { const p = ls.map((l) => l.match(/^priority:P(\d+)$/)?.[1]).find((x) => x !== undefined); return p === undefined ? 9 : Number(p); };
+  return issues
+    .filter((i) => !i.isPr && !i.assignees && !i.openSubIssues && !i.labels.some((l) => ex.has(l) || l.startsWith('agent-state:')))
+    .filter((i) => !o.milestones?.length || (!!i.milestoneTitle && o.milestones.some((m) => i.milestoneTitle!.startsWith(m))))
+    .sort((a, b) => nextRank(a.labels) - nextRank(b.labels) || (a.milestone ?? 1e9) - (b.milestone ?? 1e9) || prio(a.labels) - prio(b.labels) || a.number - b.number)
+    .map((i) => i.number);
+}
+
+/** Whether GitHub's merge queue took a PR out since `since` (ms) without merging it, from the PR's timeline events. */
+export function ejectedFromQueue(events: { event?: string; created_at?: string }[], since: number): boolean {
+  const q = events.filter((e) => (e.event === 'added_to_merge_queue' || e.event === 'removed_from_merge_queue') && e.created_at);
+  const last = q[q.length - 1];
+  return !!last && last.event === 'removed_from_merge_queue' && Date.parse(last.created_at!) >= since;
+}
+
+export interface QueueJob { id: number; name: string; conclusion: string | null; steps?: { conclusion: string | null }[] }
+
+/**
+ * A PR's merge-queue runs that may hold its failure, newest first. A repo can stop the rest of a queue group once one
+ * job failed, and GitHub then calls the run cancelled, not failed. It also cancels the
+ * groups it rebuilds, so a cancelled run counts only if a job in it failed (`failedQueueJobs`).
+ */
+export function queueRuns<T extends { head_branch: string; conclusion: string | null; created_at: string }>(runs: T[], pr: number): T[] {
+  const branch = new RegExp(`^gh-readonly-queue/[^/]+/pr-${pr}-`);
+  return runs.filter((r) => branch.test(r.head_branch) && (r.conclusion === 'failure' || r.conclusion === 'cancelled'))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+/**
+ * The jobs that failed in a queue run. The job that stopped its run can itself end as cancelled, so a failed step
+ * counts too. The gate job alone doesn't: in a run GitHub cancelled, it fails only because the others were stopped.
+ */
+export function failedQueueJobs(jobs: QueueJob[]): QueueJob[] {
+  const failed = jobs.filter((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out' || j.steps?.some((s) => s.conclusion === 'failure'));
+  return failed.some((j) => !/ci-ok/.test(j.name)) ? failed : [];
 }
 
 export function fixPrompt(issue: number, pr: number, results: Partial<Record<ReviewKind, { verdict: string; findings: Finding[] }>>, failed: ReviewKind[], ci: string[], conflict = false): string {
@@ -258,6 +359,16 @@ export function nextRank(labels: string[]): number {
 /** Which queued issues to start now: unblocked ones, `next:N` issues first (lowest N), then the oldest request, up to the free slots. */
 export function pickStarts(queue: { issue: number; requestedAt: string; waitingOn: number[]; rank?: number }[], free: number): number[] {
   return queue.filter((q) => !q.waitingOn.length).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.requestedAt.localeCompare(b.requestedAt)).slice(0, Math.max(0, free)).map((q) => q.issue);
+}
+
+/**
+ * This host's agent slots: the repo's agents.hostMaxParallel entry for this host name wins, so the owner can change a
+ * running host's cap from the repo without redeploying it; then the host's --max-parallel flag; then agents.maxParallel.
+ */
+export function hostMaxParallel(o: { host: string; flag?: number; perHost?: Record<string, number>; repo?: number }): number {
+  const v = o.perHost?.[o.host];
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.floor(v);
+  return o.flag ?? o.repo ?? 3;
 }
 
 /**
@@ -372,18 +483,21 @@ export function ownStatusIssue(issues: { number: number; host: string | null }[]
 
 /**
  * When Claude's plan limit stopped a run ("You've hit your 5-hour limit · resets 9am (UTC)"), the time to try
- * again: the reset time when it names one in UTC, otherwise 15 minutes from now. null for any other result.
+ * again: the reset time when it names one in UTC, otherwise 15 minutes after the message. null for any other result.
  * Only a short final message counts, so a review that merely discusses rate limits is never mistaken for one.
+ * `at` is when the message was written (its log's last write). The reset is the first such time after it, so a
+ * message read again after a restart, once its reset has passed, means "carry on now" instead of the same hour
+ * tomorrow.
  */
-export function usageLimit(text: string | null | undefined, now = Date.now()): number | null {
+export function usageLimit(text: string | null | undefined, now = Date.now(), at = now): number | null {
   const t = (text ?? '').trim();
   if (!t || t.length > 300 || !/(hit|reached) your .{0,30}limit|usage limit reached/i.test(t)) return null;
   const m = t.match(/resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(UTC\)/i);
-  if (!m) return now + 15 * 60_000;
-  const d = new Date(now);
+  if (!m) return Math.max(now, at + 15 * 60_000);
+  const d = new Date(at);
   d.setUTCHours((Number(m[1]) % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0), Number(m[2] ?? 0) + 1, 0, 0);
-  if (d.getTime() <= now) d.setUTCDate(d.getUTCDate() + 1);
-  return d.getTime();
+  if (d.getTime() <= at) d.setUTCDate(d.getUTCDate() + 1);
+  return Math.max(now, d.getTime());
 }
 export const LIMIT_RESUME_PROMPT = "Claude's usage limit stopped you part-way. It has reset now: carry on with the issue from where you stopped.";
 
@@ -408,6 +522,11 @@ export function overBudget(
     return { scope: 'issue', why: `commit ${sha.slice(0, 7)} has already been reviewed ${r.reviewRounds![sha]} times without a new push` };
   }
   return null;
+}
+
+/** This host's launch times after `cost` runs started at `now`. Only runs that really started are charged. */
+export function chargeLaunches(recent: number[], cost: number, now = Date.now()): number[] {
+  return [...recent.filter((t) => t > now - 3_600_000), ...Array<number>(cost).fill(now)];
 }
 
 /** The wait before the next check: back to the base interval after any change, otherwise doubled up to the maximum. */
@@ -464,6 +583,45 @@ export function repairTurn(o: { holders: number[]; mine: number[]; ranked: numbe
   return next === null ? { allow: null, take: null, why: '' } : { allow: next, take: next, why: `#${next} is next to be fixed.` };
 }
 
+/**
+ * repairTurn with `lanes` failing PRs fixed at once (agents.repairLanes). A lane is the mc:repairing label on an issue, shared
+ * by every host. Free lanes go to this host's best-ranked repairs whose PR files touch no PR already being fixed (`files`:
+ * issue → its PR's files; unknown means no files), so parallel fixes don't conflict. Holders beyond the lane count (a race
+ * between hosts) lose to the lowest issue numbers. One lane is exactly repairTurn.
+ */
+export function repairTurns(o: { holders: number[]; mine: number[]; ranked: number[]; mainFailing: string[]; lanes: number; files: Record<number, string[]> }):
+  { allow: number[]; take: number[]; why: string } {
+  if (o.lanes <= 1) {
+    const t = repairTurn(o);
+    return { allow: t.allow === null ? [] : [t.allow], take: t.take === null ? [] : [t.take], why: t.why };
+  }
+  if (o.mainFailing.length) return { allow: [], take: [], why: `The base branch is red (${o.mainFailing.join(', ')}), so no PR is fixed until it is green.` };
+  const active = [...new Set(o.holders)].sort((a, b) => a - b).slice(0, o.lanes);
+  const busy = new Set(active.flatMap((i) => o.files[i] ?? []));
+  const take: number[] = [];
+  for (const i of o.ranked) {
+    if (active.length + take.length >= o.lanes) break;
+    if (active.includes(i) || take.includes(i)) continue;
+    const fs = o.files[i] ?? [];
+    if (fs.some((f) => busy.has(f))) continue;
+    take.push(i);
+    fs.forEach((f) => busy.add(f));
+  }
+  const allow = [...active.filter((i) => o.mine.includes(i)), ...take];
+  const fixing = [...active, ...take];
+  const why = fixing.length ? `${fixing.map((i) => `#${i}`).join(', ')} ${fixing.length === 1 ? 'is' : 'are'} being fixed (${o.lanes} at a time, never two on the same files).` : '';
+  return { allow, take, why };
+}
+
+/**
+ * Whether this host should give a repair lane back: it has held it longer than `maxMinutes` (agents.repairMaxMinutes),
+ * its agent isn't fixing right now (the PR is in review or waiting), and other PRs are waiting. It queues again if it fails.
+ */
+export function holdExpired(o: { since: number | undefined; state: AgentState; maxMinutes: number | undefined; others: number; now: number }): boolean {
+  if (!o.maxMinutes || o.since === undefined || o.others <= 0 || o.state === 'fixing') return false;
+  return o.now - o.since > o.maxMinutes * 60_000;
+}
+
 /** The failing check runs of the base branch's head commit. */
 export function failingChecks(runs: { name: string; status: string; conclusion: string | null }[]): string[] {
   return [...new Set(runs.filter((r) => r.status === 'completed' && (r.conclusion === 'failure' || r.conclusion === 'timed_out')).map((r) => r.name))];
@@ -507,11 +665,23 @@ export function checkBuckets(runs: { id: number; name: string; status: string; c
 
 export interface RestPull { number: number; state: string; merged_at: string | null; draft?: boolean; body?: string | null; head: { sha: string }; mergeable?: boolean | null; mergeable_state?: string }
 /** A REST pull request in the shape the planner reads (the one `gh pr list --json` gave). */
-export function restPr(p: RestPull): { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; headRefOid: string; isDraft: boolean; body: string; mergeable: string; mergeStateStatus: string } {
+export function restPr(p: RestPull): { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergedAt: string | null; headRefOid: string; isDraft: boolean; body: string; mergeable: string; mergeStateStatus: string } {
   return {
-    number: p.number, state: p.merged_at ? 'MERGED' : p.state === 'open' ? 'OPEN' : 'CLOSED', headRefOid: p.head.sha, isDraft: !!p.draft, body: p.body ?? '',
+    number: p.number, state: p.merged_at ? 'MERGED' : p.state === 'open' ? 'OPEN' : 'CLOSED', mergedAt: p.merged_at, headRefOid: p.head.sha, isDraft: !!p.draft, body: p.body ?? '',
     mergeable: p.mergeable == null ? 'UNKNOWN' : p.mergeable ? 'MERGEABLE' : 'CONFLICTING', mergeStateStatus: (p.mergeable_state ?? 'unknown').toUpperCase(),
   };
+}
+
+/**
+ * The PR on a run's branch that the run is about: the open one, else a merged one, else whatever is there. A PR that
+ * merged before the run started belongs to an earlier run on the same branch name (an issue built in slices, each
+ * "Part of #N": the branch is named after the issue). It is not this run's, or the run would end as "PR merged" a
+ * minute after it starts and lose its worktree.
+ */
+export function runPr<T extends { state: 'OPEN' | 'CLOSED' | 'MERGED'; mergedAt?: string | null }>(prs: T[], since: string): T | undefined {
+  const started = Date.parse(since);
+  const mine = prs.filter((p) => !(p.state === 'MERGED' && p.mergedAt && Date.parse(p.mergedAt) < started));
+  return mine.find((p) => p.state === 'OPEN') ?? mine.find((p) => p.state === 'MERGED') ?? mine[0];
 }
 
 /** Whether this process runs inside a systemd system service (from /proc/self/cgroup), which restarts it on exit. */
@@ -525,4 +695,82 @@ export function inSystemService(cgroup: string): boolean {
  */
 export function startRemoves(current: string[], queued: string): string[] {
   return [queued, ...current.filter((l) => l.startsWith('agent-state:') && l !== 'agent-state:working')].filter((l, i, a) => a.indexOf(l) === i);
+}
+
+/** Topics an agent never decides on its own, even under autoProceed (payments, money, PCI, design, production, security). */
+export const AUTO_PROCEED_PROTECT = ['payment', 'checkout', 'pci', 'card number', 'refund', 'chargeback', 'payout', 'charge', 'money', 'price', 'pricing', 'billing', 'invoice', 'tax', 'design change', 'prototype', 'ui-spec', 'production', 'staging', 'live mode', 'security', 'secret', 'credential', 'access key', 'delete', 'migration', 'decisions.md'];
+export const AUTO_PROCEED_PROTECT_LABELS = ['type:design', 'module:payments', 'module:checkout', 'module:billing'];
+
+/**
+ * Whether an unanswered agent-question may be settled by the agent's own recommendation: it has waited `minutes`,
+ * and neither the question, the issue title nor its labels touch a protected topic.
+ */
+export function autoProceed(o: { question: { body: string; at: string } | null; title: string; labels: string[]; now: number; minutes: number; protect?: string[]; protectLabels?: string[] }): { go: boolean; why: string } {
+  if (!o.question) return { go: false, why: 'no open question' };
+  const waited = (o.now - Date.parse(o.question.at)) / 60_000;
+  if (!(waited >= o.minutes)) return { go: false, why: `asked ${Math.floor(waited)} min ago` };
+  const label = o.labels.find((l) => (o.protectLabels ?? AUTO_PROCEED_PROTECT_LABELS).includes(l));
+  if (label) return { go: false, why: `labelled ${label}` };
+  const text = `${o.title}\n${o.question.body}`.toLowerCase();
+  const hit = (o.protect ?? AUTO_PROCEED_PROTECT).find((w) => new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
+  if (hit) return { go: false, why: `mentions "${hit}"` };
+  return { go: true, why: `no answer after ${Math.floor(waited)} min` };
+}
+
+/** A file a person sees: the UI reviewer has something to judge only when a PR changes one. */
+export const UI_FILE = /\.(tsx|jsx|vue|svelte|css|scss|html|svg)$|(^|\/)(web|site|ui|frontend|design)\//i;
+
+/**
+ * Which reviewers to start on the head commit `sha`, and which verdicts stand without a new run.
+ *
+ * - A verdict already given on this very commit stands, pass or fail: the commit was judged (a usage limit or a hung
+ *   reviewer only restarts the reviewers that had no verdict yet).
+ * - The code reviewer runs on every new commit: a fix can break something else.
+ * - The spec reviewer's pass on an earlier commit stands: it is re-run only after it failed.
+ * - The UI reviewer's pass stands while the commits since it changed no UI file, and with no UI file in the whole PR
+ *   it passes without a run.
+ *
+ * `prFiles`: the PR's changed files. `sinceUiPass`: the files changed since the UI reviewer's pass. null (not known)
+ * always means "run it".
+ */
+export function reviewsToRun(input: {
+  /** Extra globs for this repo's screens (agents.uiPaths). */
+  uiPaths?: string[];
+  sha: string;
+  reviews: Partial<Record<ReviewKind, { verdict: Verdict; sha?: string }>>;
+  prFiles: string[] | null;
+  sinceUiPass: string[] | null;
+}): { run: ReviewKind[]; kept: Partial<Record<ReviewKind, string>> } {
+  const extra = (input.uiPaths ?? []).map(globToRegExp);
+  const isUi = (f: string) => UI_FILE.test(f) || extra.some((re) => re.test(f));
+  const run: ReviewKind[] = [];
+  const kept: Partial<Record<ReviewKind, string>> = {};
+  for (const k of REVIEW_KINDS) {
+    const rv = input.reviews[k];
+    const judged = rv && (rv.verdict === 'pass' || rv.verdict === 'fail');
+    if (judged && rv.sha === input.sha) { kept[k] = `its ${rv.verdict} on this commit stands`; continue; }
+    if (k === 'ui' && rv?.verdict !== 'fail' && input.prFiles && !input.prFiles.some(isUi)) { kept[k] = 'this PR changes no screen files'; continue; }
+    if (k === 'spec' && rv?.verdict === 'pass' && rv.sha) { kept[k] = `it passed on ${rv.sha.slice(0, 7)}`; continue; }
+    // A file main changed that this PR doesn't touch (it came in with a merge of main) is not this PR's change.
+    const mine = input.prFiles ? new Set(input.prFiles) : null;
+    if (k === 'ui' && rv?.verdict === 'pass' && rv.sha && input.sinceUiPass && !input.sinceUiPass.some((f) => isUi(f) && (!mine || mine.has(f)))) {
+      kept[k] = `it passed on ${rv.sha.slice(0, 7)} and no screen file changed since`; continue;
+    }
+    run.push(k);
+  }
+  return { run, kept };
+}
+
+/**
+ * The maintainer answered a stopped run: a failed review no longer stands for its commit, so reviewsToRun runs that reviewer
+ * again on the same commit, now with the answer in its context. Passes stand, and the verdict stays a fail until then.
+ */
+export function reopenFailed(reviews: Partial<Record<ReviewKind, { verdict: Verdict; sha?: string }>>): void {
+  for (const k of REVIEW_KINDS) if (reviews[k]?.verdict === 'fail') delete reviews[k]!.sha;
+}
+
+/** The review rounds per commit after one round of `sha` is given back (the usage limit cut it off before a verdict). */
+export function refundReview(rounds: Record<string, number> | undefined, sha: string | null | undefined): Record<string, number> | undefined {
+  if (!rounds || !sha || !rounds[sha]) return rounds;
+  return { ...rounds, [sha]: rounds[sha] - 1 };
 }

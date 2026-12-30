@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphNode } from '../../shared/types';
+import { doneMilestones } from '../../shared/fold';
 import type { OrchestratorStatus } from '../../shared/agents';
-import { focusNode } from '../graph/Scene';
+import { focusNode } from '../graph/rig';
 import { useMC } from '../store';
 import { colorOf } from '../theme';
 
@@ -41,12 +42,35 @@ export function BlockedIndicator() {
           <span className="ind-dot" aria-hidden />{n} blocked
         </button>
       )}
+      <DoneToggle />
       <button className="blocked-ind" onClick={() => open('all')} title="List every issue by title (I)">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M2 4h12M2 8h12M2 12h8" /></svg>Issues <b className="mono">{g.nodes.length}</b>
       </button>
     </div>
   );
 }
+
+/**
+ * Finished milestones are drawn folded, one node each (shared/fold.ts), because drawing hundreds of finished issues
+ * slowed the graph down. This switch shows all their issues, or folds them back.
+ */
+function DoneToggle() {
+  const g = useMC((s) => s.graph);
+  const showDone = useMC((s) => s.showDone);
+  const opened = useMC((s) => s.openDone.length);
+  const done = useMemo(() => (g ? doneMilestones(g) : new Map()), [g]);
+  if (!done.size) return null;
+  const issues = [...done.values()].reduce((s, l) => s + l.length, 0);
+  const unfolded = showDone || opened > 0;
+  return (
+    <button className="blocked-ind" aria-pressed={showDone} onClick={() => useMC.getState().setShowDone(!unfolded)}
+      title={unfolded ? 'Fold finished milestones into one node each (faster)' : `Show the ${issues} issues of ${done.size} finished milestone${done.size > 1 ? 's' : ''}`}>
+      {unfolded ? 'Fold done' : 'Show done'} <b className="mono">{done.size}</b>
+    </button>
+  );
+}
+
+const PAGE = 200;
 
 /** Popup listing blocked issues (or every issue) by title; picking one flies the camera to its node. */
 export function Finder() {
@@ -55,6 +79,8 @@ export function Finder() {
   const blocked = useBlocked();
   const [q, setQ] = useState('');
   const [cur, setCur] = useState(0);
+  /** Rows drawn so far: more are added when the list is scrolled near its end, so thousands of issues open at once. */
+  const [shown, setShown] = useState(PAGE);
   /** Module / milestone filters (the repo's filter dimensions), kept between openings. */
   const [dims, setDims] = useState<Record<string, string>>({});
   const input = useRef<HTMLInputElement>(null);
@@ -62,7 +88,7 @@ export function Finder() {
   const close = () => useMC.getState().set({ finder: null });
 
   useEffect(() => { if (tab) { setQ(''); setCur(0); setTimeout(() => input.current?.focus(), 0); } }, [tab]);
-  useEffect(() => { setCur(0); }, [q, tab, dims]);
+  useEffect(() => { setCur(0); setShown(PAGE); }, [q, tab, dims]);
   useEffect(() => { setDims({}); }, [g?.config.repo]);
 
   const rows = useMemo(() => {
@@ -77,6 +103,8 @@ export function Finder() {
   }, [g, tab, blocked, q, dims]);
 
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-i="${cur}"]`)?.scrollIntoView({ block: 'nearest' }); }, [cur]);
+
+  useEffect(() => { if (cur >= shown - 1) setShown(cur + PAGE); }, [cur, shown]);
 
   if (!tab || !g) return null;
   const go = (n: GraphNode) => { close(); useMC.getState().set({ query: '', filters: {} }); useMC.getState().select(n.id); focusNode(n.id); };
@@ -111,8 +139,9 @@ export function Finder() {
           <span className="note">{rows.length} shown</span>
           {Object.values(dims).some(Boolean) && <button className="linkish" onClick={() => setDims({})}>Clear</button>}
         </div>
-        <ul ref={list} className="finder-list" role="listbox" aria-label={tab === 'blocked' ? 'Blocked issues' : 'All issues'}>
-          {rows.map(({ n, why }, i) => (
+        <ul ref={list} className="finder-list" role="listbox" aria-label={tab === 'blocked' ? 'Blocked issues' : 'All issues'}
+          onScroll={(e) => { const l = e.currentTarget; if (shown < rows.length && l.scrollHeight - l.scrollTop - l.clientHeight < 600) setShown((n) => n + PAGE); }}>
+          {rows.slice(0, shown).map(({ n, why }, i) => (
             <li key={n.id} role="option" aria-selected={i === cur} data-i={i} onMouseEnter={() => setCur(i)} onClick={() => go(n)}>
               <i className="sw" style={{ background: colorOf(status(n)?.color ?? 'backlog') }} />
               <span className="mono fid">{n.id}</span>

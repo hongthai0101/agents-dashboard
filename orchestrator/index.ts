@@ -12,7 +12,7 @@
  *  2. starts unblocked issues while agent slots are free, using the repo's own start command
  *     (worktree, branch, claim) and a headless Claude Code agent;
  *  3. watches every agent: stalls, crashes, a finish without a PR;
- *  4. gives every new PR head commit three fresh adversarial reviewers (product spec, UI against
+ *  4. gives every new PR head commit, its own agents' and every other open PR's (outside.ts), three fresh adversarial reviewers (product spec, UI against
  *     the design, code), posts their verdicts, and sends blocking findings and CI failures back to
  *     the author for up to maxFixRounds rounds before handing the issue to the maintainer;
  *  5. publishes a heartbeat to this host's mc:orchestrator issue, which Mission Control shows.
@@ -20,21 +20,27 @@
  * It talks to GitHub through the `gh` CLI, or to GitLab through `glab` (--repo gitlab:group/project), signed in as you.
  * It never merges anything unless agents.autoMerge is on.
  */
+import { parseConfigs, privateConfig } from '../server/configs';
+import { merge } from '../shared/config';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { forgeFromRemote, parseRepoRef, prRef, setForge, forge as words, type ForgeKind } from '../shared/forge';
-import type { Forge } from './forge';
+import type { Forge, ForgePull, OpenPull } from './forge';
 import { githubForge } from './forge-github';
 import { gitlabForge } from './forge-gitlab';
 import {
-  AGENT_STATES, Owner, Owners, QUEUED_LABEL, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
+  AGENT_STATES, Owner, agentThread, Owners, PAUSED_LABEL, QUEUED_LABEL, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
 } from '../shared/agents';
-import { BUSY, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, failingChecks, rankRepairs, repairTurn, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, startRemoves, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, checkBuckets, closingPr, codeChanged, inSystemService, prCi, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
+import { AUTO_PROCEED_PROTECT, BUSY, autoProceed, startRemoves, hostMaxParallel, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, reopenFailed, reviewsToRun, refundReview, chargeLaunches, failingChecks, holdExpired, rankRepairs, repairTurns, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, dispatchCandidates, ejectedFromQueue, queueRuns, failedQueueJobs, type QueueJob, checkBuckets, closingPr, codeChanged, inSystemService, prCi, runPr, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
+import { RESERVE_LIMIT, accountOf, authEnv, freshTokens, logTag, markLimited, nextAccount, parseAccounts, spentUntil, type TokenState } from './tokens';
+import { GRAPH_OFF_LINE, collect, graphTrialOff, prune } from './usage';
+import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
+import { CLAIM_REFRESH_MS, REREVIEW_LABEL, REVIEWS_CONTEXT, REVIEW_SLOTS, RELEASED, SIGNED_OUT_MS, headsSeen, namedIssue, outsideCandidates, outsideRoom, readStatuses, reviewEnv, reviewState, signedOut, statusText, type Heads, type OutsideReview, type ReviewState } from './outside';
 import { MC_MARK, appendDecisions, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
@@ -80,7 +86,7 @@ let wait = INTERVAL;
 let changed = true;
 /** This host's name in its heartbeat issue and in Mission Control. */
 const HOST = opt('host', hostname().replace(/\.local$/, '')) as string;
-/** Overrides the repo's agents.maxParallel on this host only. */
+/** Overrides the repo's agents.maxParallel on this host only (agents.hostMaxParallel, if it names this host, wins). */
 const MAX_PARALLEL = opt('max-parallel') ? Number(opt('max-parallel')) : undefined;
 if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
   console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--max-parallel n] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
@@ -89,8 +95,45 @@ if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
 const HOME = join(homedir(), '.mission-control', REPO.replaceAll('/', '__'));
 const LOGS = join(HOME, 'logs');
 const STATE_FILE = join(HOME, 'state.json');
+/** Tokens and cost of this host's finished runs (usage.ts), kept apart from the state so the state stays small. */
+const USAGE_FILE = join(HOME, 'usage.json');
+/** usage.json's format: version 2 adds graph lookups per run, so an older file is read again from the logs. */
+const USAGE_VERSION = 2;
+/** agents.graphTrial, as last loaded. */
+let GRAPH_TRIAL = false;
+/** The environment variable that turns the repo's code graph off for a run (agents.graphTrialEnv). */
+let GRAPH_ENV = 'MC_CODE_GRAPH';
 mkdirSync(LOGS, { recursive: true });
 const forge: Forge = KIND === 'gitlab' ? gitlabForge(REPO, CHECKOUT, HOME) : githubForge(REPO, CHECKOUT);
+
+/**
+ * This host's Claude accounts (tokens.ts): MC_CLAUDE_TOKENS, else the AWS secret MC_CLAUDE_TOKENS_SECRET_ID names
+ * (read once at start with the host's own AWS sign-in; restart the orchestrator after changing it). None: the
+ * host's own Claude sign-in, as before.
+ *
+ * A host whose launcher puts its token secret or file in CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY as it is (an
+ * agent host's service, say) needs no change: when that value holds several tokens, they are the accounts.
+ */
+function claudeAccounts(): ReturnType<typeof parseAccounts> {
+  const direct = parseAccounts(process.env.MC_CLAUDE_TOKENS);
+  const id = process.env.MC_CLAUDE_TOKENS_SECRET_ID;
+  if (direct.tokens.length) return direct;
+  if (!id) {
+    const inherited = parseAccounts(process.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY);
+    return inherited.tokens.length > 1 ? inherited : { tokens: [], reserve: null };
+  }
+  try {
+    return parseAccounts(execFileSync('aws', ['secretsmanager', 'get-secret-value', '--secret-id', id, '--query', 'SecretString', '--output', 'text'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }));
+  } catch (e) {
+    console.error(`Could not read the Claude tokens from the secret ${id}: ${String((e as { stderr?: string }).stderr ?? e).trim().split('\n')[0]}. Using this host's own Claude sign-in.`);
+    return { tokens: [], reserve: null };
+  }
+}
+/** RESERVE: the place of the reserve account, used last and only up to RESERVE_LIMIT of its limit (tokens.ts). */
+const { tokens: CLAUDE_TOKENS, reserve: RESERVE } = claudeAccounts();
+if (CLAUDE_TOKENS.length) console.log(`Claude accounts on this host: ${CLAUDE_TOKENS.length}${RESERVE === null ? '' : `, the last one in reserve (used up to ${RESERVE_LIMIT * 100}%)`}.`);
+let accounts: TokenState = freshTokens();
+const ACCOUNTS = () => accounts;
 
 /**
  * The repo's agent settings, from origin/main rather than whatever branch the main checkout happens to be on:
@@ -103,7 +146,19 @@ const BASE = (() => {
 })();
 /** Where a repository keeps its Mission Control config: GitLab repos may use .gitlab/ instead of .github/. */
 const CONFIG_FILES = KIND === 'gitlab' ? ['.gitlab/control-center.json', '.github/control-center.json'] : ['.github/control-center.json'];
+/** The repo's agent settings with this host's private config on top (configs/OWNER__NAME.json, never committed). */
 function readAgentsConfig(): AgentsConfig | undefined {
+  const own = repoAgentsConfig();
+  try {
+    const mine = privateConfig(SELF, REPO!, parseConfigs(process.env.MC_CONFIGS))?.agents;
+    return mine ? merge(own ?? { dispatch: true }, mine) : own;
+  } catch (e) {
+    const why = (e as Error).message;
+    if (why !== configWarned) { configWarned = why; console.warn(`[orchestrator] ${why} Using the repository's own settings.`); }
+    return own;
+  }
+}
+function repoAgentsConfig(): AgentsConfig | undefined {
   const parse = (txt: string) => (JSON.parse(txt) as { agents?: AgentsConfig }).agents;
   try {
     execFileSync('git', ['-C', CHECKOUT, 'fetch', '-q', 'origin', BASE], { stdio: 'ignore', timeout: 30_000 });
@@ -129,9 +184,11 @@ function defaultStart(): string {
 function loadConfig(): Required<Pick<AgentsConfig, 'maxParallel' | 'start' | 'claudeArgs' | 'maxFixRounds' | 'stallMinutes' | 'decisionsFile' | 'effort'>> & AgentsConfig {
   const a = readAgentsConfig() ?? { dispatch: true };
   setOwnerName(a.ownerName);
+  GRAPH_TRIAL = a.graphTrial === true;
+  GRAPH_ENV = a.graphTrialEnv || 'MC_CODE_GRAPH';
   const c = { maxParallel: 3, start: defaultStart(), claudeArgs: ['--permission-mode', 'acceptEdits'], maxFixRounds: 2, stallMinutes: 30, decisionsFile: 'docs/product/decisions.md', effort: 'high', ...a };
   // Every author run gets the effort level (default high) and the model, if set, unless claudeArgs already sets them.
-  return { ...c, claudeArgs: withModel(withEffort(c.claudeArgs, c.effort), c.model), ...(MAX_PARALLEL !== undefined ? { maxParallel: MAX_PARALLEL } : {}) };
+  return { ...c, claudeArgs: withModel(withEffort(c.claudeArgs, c.effort), c.model), maxParallel: hostMaxParallel({ host: HOST, flag: MAX_PARALLEL, perHost: a.hostMaxParallel, repo: c.maxParallel }) };
 }
 
 /* ---------- state ---------- */
@@ -146,6 +203,8 @@ interface State {
   unrecorded: { ds: Decision[]; inputs: DecisionInput[]; tries: number; next: number } | null;
   /** Claude's plan limit was hit: start nothing new until then (ms). */
   pausedUntil?: number;
+  /** With several Claude accounts (tokens.ts): the one new runs use, and when each limited one resets. */
+  tokens?: TokenState;
   /** Scribe runs in a row that gave no usable answer, and when it may run again (ms). */
   scribeTries?: number; scribeNext?: number;
   /** When this host started its recent Claude runs (ms), for the hourly railguard. */
@@ -164,9 +223,20 @@ interface State {
   restartedFor?: string;
   /** The maintainer put starts on hold ("hold" on the heartbeat issue): queued issues wait until "resume". */
   holdStarts?: boolean;
+  /** The default branch's head whose failed required checks were re-run once before it counted as red. */
+  mainRerunSha?: string;
+  /** Open PRs no run here wrote, that this host reviews or has reviewed (outside.ts), and when it first saw each open PR's head. */
+  outside?: OutsideReview[];
+  headsSeen?: Heads;
+  /** This host's Claude sign-in failed on a review: it takes no PRs from elsewhere until then (ms). */
+  outsideOffUntil?: number;
 }
 const FRESH: State = { runs: [], log: [], statusIssue: null, lastStatus: '', lastStatusAt: 0, blockedNoted: {}, seen: {}, decisionInputs: [], scribe: null, decisionsPR: null, pendingRows: [], unrecorded: null };
-const load = (): State => dropOwnComments(existsSync(STATE_FILE) ? { ...FRESH, ...JSON.parse(readFileSync(STATE_FILE, 'utf8')) } : { ...FRESH });
+const load = (): State => {
+  const s = dropOwnComments(existsSync(STATE_FILE) ? { ...FRESH, ...JSON.parse(readFileSync(STATE_FILE, 'utf8')) } : { ...FRESH });
+  if (CLAUDE_TOKENS.length > 1) accounts = s.tokens ??= freshTokens();
+  return s;
+};
 /** Queued "maintainer comments" that are really the orchestrator's own (queued before verdicts carried the marker): the
  * scribe would pay for a run per 20 of them, and the author would be resumed with them. Drop them. */
 function dropOwnComments(s: State): State {
@@ -179,13 +249,58 @@ const pausedNow = (s: State) => (s.pausedUntil ?? 0) > Date.now();
 function pause(s: State, until: number, what: string) {
   if (until <= (s.pausedUntil ?? 0)) return;
   s.pausedUntil = until;
-  note(s, null, `Claude's usage limit stopped ${what}. Pausing until ${new Date(until).toISOString().slice(11, 16)} UTC; then reviews rerun and agents carry on.`);
+  note(s, null, `Claude's usage limit stopped ${what}. Pausing until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC; then reviews rerun and agents carry on.`);
+}
+/**
+ * Claude's usage limit stopped a run whose log is `log`. With several accounts, that run's account is marked limited
+ * and the host moves to the next one that isn't, without pausing; the runs the limit stopped start again on it at
+ * the next check. The host pauses only when every account is limited (or it has one), until the first reset.
+ */
+function limitHit(s: State, until: number, what: string, log?: string | null) {
+  if (CLAUDE_TOKENS.length < 2) return pause(s, until, what);
+  const t = (s.tokens ??= freshTokens());
+  const was = t.active < CLAUDE_TOKENS.length ? t.active : 0;
+  // A run started before this host had several accounts has no account in its log name. It ran on the host's one
+  // sign-in, so it says nothing about which account is limited now: charging it to the active one let three such
+  // runs mark all three accounts limited within seconds. It is only resumed, on the active account.
+  const account = accountOf(log);
+  if (account === null && log) { note(s, null, `Claude's usage limit stopped ${what} on this host's earlier sign-in. It carries on with account ${was + 1} of ${CLAUDE_TOKENS.length}.`); return; }
+  markLimited(t, account ?? was, until);
+  moveOn(s, was, `Claude's usage limit stopped ${what} on Claude account ${was + 1} of ${CLAUDE_TOKENS.length}`, what);
+}
+/** After an account was marked limited: carry on with the next one, or pause the host when none is left. */
+function moveOn(s: State, was: number, why: string, what: string) {
+  const t = (s.tokens ??= freshTokens());
+  const next = nextAccount(t, CLAUDE_TOKENS.length, Date.now(), RESERVE);
+  t.active = next.index;
+  if (next.wait !== null) return pause(s, next.wait, `${what}, and all ${CLAUDE_TOKENS.length} Claude accounts are limited`);
+  if (next.index !== was) note(s, null, `${why}. Carrying on with account ${next.index + 1}${next.index === RESERVE ? ' (the reserve)' : ''}.`);
+}
+/**
+ * The reserve account is its owner's past RESERVE_LIMIT. When a run on it reports that much use, the account is set
+ * aside until that limit window resets, a running agent is stopped (it is resumed in its own session on another
+ * account, or after the pause), and the host carries on elsewhere. Reviewers on it finish: they take minutes.
+ */
+function reserveGuard(s: State, r: Run, o: Observation) {
+  if (RESERVE === null || accountOf(r.log) !== RESERVE) return;
+  const t = (s.tokens ??= freshTokens());
+  if ((t.limited[RESERVE] ?? 0) > Date.now() && !o.authorAlive) return;
+  const until = spentUntil(readLog(r.log));
+  if (!until) return;
+  markLimited(t, RESERVE, until);
+  if (o.authorAlive) { stop(r.pid); r.limitResume = true; }
+  const what = `#${r.issue}'s agent`;
+  moveOn(s, RESERVE, `The reserve Claude account reached ${RESERVE_LIMIT * 100}% of its limit, so ${what} left it`, `new runs (the reserve account is at ${RESERVE_LIMIT * 100}%)`);
 }
 /**
  * Railguard before every Claude run. Over an issue's budget, the issue stops at "needs you" until the maintainer replies by
  * hand; over the host's hourly budget, the host pauses. Returns true when the run may start, and counts it.
  */
-async function allow(s: State, cfg: ReturnType<typeof loadConfig>, r: Run | null, kind: 'author' | 'review' | 'other', cost = 1, sha: string | null = null): Promise<boolean> {
+/**
+ * Whether a Claude run may start, charging it to the budgets. With `charge: false` it only checks: the caller charges
+ * the host itself (chargeLaunches) once a run has really started, so a start that never happens costs nothing.
+ */
+async function allow(s: State, cfg: ReturnType<typeof loadConfig>, r: Run | null, kind: 'author' | 'review' | 'other', cost = 1, sha: string | null = null, charge = true): Promise<boolean> {
   const now = Date.now();
   s.launches = (s.launches ?? []).filter((t) => t > now - 3_600_000);
   const stop = overBudget(r, kind, cost, sha, s.launches, { ...DEFAULT_BUDGET, ...cfg.budget }, now);
@@ -195,7 +310,8 @@ async function allow(s: State, cfg: ReturnType<typeof loadConfig>, r: Run | null
     await setState(s, r, 'needs-you', `Stopped by the loop railguard: ${stop.why}. Nothing more runs on this issue until you reply here by hand; your reply resets its budget.`);
     return false;
   }
-  for (let i = 0; i < cost; i++) s.launches.push(now);
+  if (!charge) return true;
+  s.launches = chargeLaunches(s.launches, cost, now);
   if (r) { r.runs = (r.runs ?? 0) + cost; if (kind === 'review' && sha) (r.reviewRounds ??= {})[sha] = (r.reviewRounds[sha] ?? 0) + 1; }
   return true;
 }
@@ -234,6 +350,8 @@ async function ensureLabels() {
     [MAIN_FIX_LABEL, 'FF5C7A', 'The default branch is red: the orchestrator is fixing it'],
     [FLAKY_LABEL, 'FFB547', 'A CI check that fails PRs at random (found by the orchestrator)'],
     [HOLD_LABEL, '62738F', 'The orchestrator does not merge this PR on its own'],
+    [REREVIEW_LABEL, 'B18CFF', 'Review this PR again on the same commit (Mission Control reviewers)'],
+    [PAUSED_LABEL, '62738F', 'Paused by the maintainer: its agent run ends and frees its slot; branch and PR stay'],
     ...Object.keys(AGENT_STATES).map((s) => [`agent-state:${s}`, AGENT_STATES[s as AgentState].attention ? 'FFB547' : '38C6FF', AGENT_STATES[s as AgentState].label] as [string, string, string]),
     ...REVIEW_KINDS.flatMap((k) => (['running', 'pass', 'fail'] as const).map((v) => [`review:${k}:${v}`, v === 'pass' ? '47E0A0' : v === 'fail' ? 'FF5C7A' : 'B18CFF', `${k} reviewer: ${v}`] as [string, string, string])),
   ];
@@ -250,12 +368,19 @@ const stop = (pid: number | null) => { if (!pid || !alive(pid)) return; try { pr
 const isClaude = (pid: number) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('claude'); } catch { return !existsSync('/proc/self'); } };
 const alive = (pid: number | null) => { if (!pid) return false; try { process.kill(pid, 0); } catch { return false; } return isClaude(pid); };
 const readLog = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
+const lastWrite = (p: string) => (existsSync(p) ? statSync(p).mtimeMs : Date.now());
 const quietMinutes = (p: string) => (existsSync(p) ? (Date.now() - statSync(p).mtimeMs) / 60_000 : 0);
 
 function claude(cwd: string, prompt: string, args: string[], tag: string, resume?: string | null): { pid: number | null; log: string } {
-  const log = join(LOGS, `${tag}-${Date.now()}.log`);
+  // With several Claude accounts, the run signs in with the active one, and its log name says which (never the token).
+  const account = CLAUDE_TOKENS.length > 1 ? nextAccount(ACCOUNTS(), CLAUDE_TOKENS.length, Date.now(), RESERVE).index : 0;
+  const log = join(LOGS, `${logTag(tag, account, CLAUDE_TOKENS.length)}-${Date.now()}.log`);
   const fd = openSync(log, 'a');
-  const child = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(resume ? ['--resume', resume] : []), ...args], { cwd, detached: true, stdio: ['ignore', fd, fd] });
+  // The graph trial (agents.graphTrial) runs half the issues without the code graph, to measure what it saves.
+  const graphOff = GRAPH_TRIAL && graphTrialOff(tag);
+  if (graphOff) writeSync(fd, GRAPH_OFF_LINE + '\n');
+  const env = { ...process.env, ...(CLAUDE_TOKENS.length ? authEnv(CLAUDE_TOKENS[account]) : {}), MC_CLAUDE_TOKENS: undefined, ...(graphOff ? { [GRAPH_ENV]: 'off' } : {}) };
+  const child = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(resume ? ['--resume', resume] : []), ...args], { cwd, env, detached: true, stdio: ['ignore', fd, fd] });
   child.on('error', (e) => writeFileSync(log, JSON.stringify({ type: 'result', subtype: 'error_spawn', is_error: true, result: String(e) }) + '\n', { flag: 'a' }));
   child.unref();
   closeSync(fd);
@@ -276,7 +401,7 @@ async function decisionsText(cfg: ReturnType<typeof loadConfig>): Promise<string
   return (await forge.fileText(cfg.decisionsFile).catch(() => null)) ?? '(no decisions file)';
 }
 /** Everything recorded about an issue, for an author or reviewer that starts with no memory. */
-async function pack(s: State, cfg: ReturnType<typeof loadConfig>, issue: number, key: string, r?: Run): Promise<string> {
+async function pack(s: State, cfg: ReturnType<typeof loadConfig>, issue: number, key: string, r?: Pick<Run, 'pr' | 'history'>): Promise<string> {
   const i = await forge.issue(issue);
   const parent = await forge.parent(issue).catch(() => null);
   const blockers = await forge.blockedBy(issue).catch(() => []);
@@ -300,9 +425,10 @@ async function readOwnerComments(s: State, r: Run) {
   const fresh = cs.filter((c) => c.id > (s.seen[k] ?? 0) && isHuman(c));
   if (cs.length) s.seen[k] = Math.max(s.seen[k] ?? 0, ...cs.map((c) => c.id));
   if (!fresh.length) return;
-  s.decisionInputs.push(...fresh.map((c) => ({ issue: r.issue, key: r.key, url: c.url, body: c.body, at: c.created_at })));
+  const record = loadConfig().recordDecisions !== false;
+  if (record) s.decisionInputs.push(...fresh.map((c) => ({ issue: r.issue, key: r.key, url: c.url, body: c.body, at: c.created_at })));
   (r.peNotes ??= []).push(...fresh.map((c) => c.body));
-  note(s, r.issue, `${Owner()} commented (${fresh.length}): queued for the agent and the decision log`);
+  note(s, r.issue, `${Owner()} commented (${fresh.length}): queued for the agent${record ? ' and the decision log' : ''}`);
 }
 const peBlock = (notes: string[]) => `${Owner()} commented on ${words().name}:\n\n${notes.map((b) => `> ${b.replace(/\n/g, '\n> ')}`).join('\n\n')}\n\nThese are decisions: follow them.`;
 
@@ -319,10 +445,26 @@ async function answerWaiting(s: State, r: Run, cfg: ReturnType<typeof loadConfig
     : claude(r.dir, authorPrompt({ issue: r.issue, title: r.title, pack: await pack(s, cfg, r.issue, r.key, r) }) + '\n\n' + msg, authorArgs(cfg.claudeArgs, r), `${r.key}-answer`);
   r.pid = p.pid; r.log = p.log;
   r.reviewedSha = null; // review again, even without a new commit: the reviewers now know the maintainer's decision
+  reopenFailed(r.reviews); // the reviewers that failed it, not the ones that passed it
   r.round = Math.min(r.round, cfg.maxFixRounds - 1); // and allow one more fix round after it
   await setState(s, r, r.pr ? 'fixing' : 'working');
   note(s, r.issue, `${Owners()} answer sent to the agent; the PR will be reviewed again`);
   return true;
+}
+
+/** A routine question left unanswered for `autoProceed.minutes` is settled by the agent's own recommendation. */
+async function proceedUnanswered(s: State, r: Run, cfg: ReturnType<typeof loadConfig>) {
+  const ap = cfg.autoProceed;
+  if (!ap?.minutes || r.state !== 'needs-you' || alive(r.pid) || r.halted || r.peNotes?.length) return;
+  const cs = await comments(r.issue, r.pr ?? null);
+  const q = agentThread(cs).question;
+  const labels = await forge.issue(r.issue).then((i) => i.labels.map((l) => l.name)).catch(() => null);
+  if (!labels) return; // can't tell whether the issue is protected: leave it to the maintainer
+  const v = autoProceed({ question: q, title: r.title, labels, now: Date.now(), minutes: ap.minutes, protect: [...(ap.protect ?? AUTO_PROCEED_PROTECT), ...(ap.protectAlso ?? [])], protectLabels: ap.protectLabels });
+  if (!v.go) return;
+  await comment(r.issue, `agent-proceed: ${Owner()} hasn't answered this question for ${ap.minutes} minutes and it touches no protected topic, so the agent goes ahead with its own recommendation (standing rule: agents.autoProceed). ${Owner()} can override it by replying here.`);
+  (r.peNotes ??= []).push(`No answer to your agent-question after ${ap.minutes} minutes. Standing rule: go ahead with the option you recommended, and say in an "agent-log:" comment which one you took. If you made no recommendation, pick the safest reversible option.`);
+  note(s, r.issue, `auto-proceed: ${v.why}`);
 }
 
 /** Turn the maintainer's comments into decisions.md rows on one rolling PR that they approve. */
@@ -337,8 +479,8 @@ async function scribe(s: State, cfg: ReturnType<typeof loadConfig>) {
   }
   if (s.scribe) {
     if (alive(s.scribe.pid)) return;
-    const limited = usageLimit(parseResult(readLog(s.scribe.log))?.text);
-    if (limited) { s.decisionInputs.unshift(...s.scribe.inputs); s.scribe = null; pause(s, limited, 'the decision scribe'); return; }
+    const limited = usageLimit(parseResult(readLog(s.scribe.log))?.text, Date.now(), lastWrite(s.scribe.log));
+    if (limited) { const log = s.scribe.log; s.decisionInputs.unshift(...s.scribe.inputs); s.scribe = null; limitHit(s, limited, 'the decision scribe', log); return; }
     const res = parseResult(readLog(s.scribe.log));
     const ds = res ? parseDecisions(res.text) : null;
     const inputs = s.scribe.inputs;
@@ -421,7 +563,7 @@ async function recordDecisions(s: State, cfg: ReturnType<typeof loadConfig>, ds:
 /* ---------- one check ---------- */
 async function tick(s: State) {
   const cfg = loadConfig();
-  const lim = { maxFixRounds: cfg.maxFixRounds, stallMinutes: cfg.stallMinutes };
+  const lim = { maxFixRounds: cfg.maxFixRounds, stallMinutes: cfg.stallMinutes, hungMinutes: cfg.hungMinutes ?? 60 };
 
   // 1. The queue, and each item's dependencies.
   const queued = (await forge.openIssues(QUEUED_LABEL)).filter((i) => !s.runs.some((r) => r.issue === i.number));
@@ -456,6 +598,9 @@ async function tick(s: State) {
   const free = untrusted || paused || s.holdStarts ? 0 : freeSlots({ maxParallel: cfg.maxParallel, busy: s.runs.filter((r) => BUSY.includes(r.state)).length, runs: s.runs.length, maxWorktrees: cfg.maxWorktrees ?? 9 });
   for (const n of pickStarts(queue, free)) {
     const q = queue.find((x) => x.issue === n)!;
+    // Check the host's budget without charging it: the start below can still lose the claim to another host or find
+    // no worktree slot, and a run that never started must not count towards maxRunsPerHour.
+    if (!(await allow(s, cfg, null, 'other', 1, null, false))) break;
     // Another host may have started it since this check read the queue.
     if (!(await allow(s, cfg, null, 'other'))) break;
     const now = await forge.issue(n).catch(() => null);
@@ -467,6 +612,7 @@ async function tick(s: State) {
       if (!where) throw new Error(`couldn't read the worktree from the start command's output:\n${(out.stdout + out.stderr).slice(-600)}`);
       const own = issueRunSettings(now.labels.map((l) => l.name));
       const a = claude(where.dir, authorPrompt({ issue: n, title: q.title, note: q.note, pack: await pack(s, cfg, n, q.key) }), authorArgs(cfg.claudeArgs, own), `${q.key}-author`);
+      s.launches = chargeLaunches(s.launches ?? [], 1);
       s.runs.push({ issue: n, key: q.key, title: q.title, name: where.name, branch: where.branch, dir: where.dir, state: 'working', round: 0, since: new Date().toISOString(),
         sessionId: null, log: a.log, pid: a.pid, pr: null, reviewedSha: null, reviews: {}, runs: 1, ...own });
       delete s.blockedNoted[n];
@@ -491,9 +637,14 @@ async function tick(s: State) {
     }
   }
 
+  // 2b. Agent slots that would sit idle with nothing ready in the queue: queue the best ready issues (agents.autoDispatch).
+  const readyLeft = queue.filter((q) => !q.waitingOn.length && !s.runs.some((r) => r.issue === q.issue)).length;
+  const idle = untrusted || paused || s.holdStarts ? 0 : freeSlots({ maxParallel: cfg.maxParallel, busy: s.runs.filter((r) => BUSY.includes(r.state)).length, runs: s.runs.length, maxWorktrees: cfg.maxWorktrees ?? 9 }) - readyLeft;
+  if (cfg.autoDispatch?.enabled && idle > 0) try { await autoDispatch(s, cfg, idle); } catch (e) { note(s, null, `auto-dispatch check failed: ${(e as Error).message.split('\n')[0]}`); }
+
   // 3-4. Watch every run and act on what changed. Failing PRs are fixed one at a time (the repair queue).
   // While Claude's plan limit is in force, wait: anything started now would only hit it again.
-  if (!paused) try { await repairQueue(s); } catch (e) { repairAllow = null; note(s, null, `repair queue check failed: ${(e as Error).message.split('\n')[0]}`); }
+  if (!paused) try { await repairQueue(s, cfg); } catch (e) { repairAllow = new Set(); note(s, null, `repair queue check failed: ${(e as Error).message.split('\n')[0]}`); }
   if (!paused && !untrusted && cfg.autopilot?.mainFix !== false) try { await mainFixer(s, cfg); } catch (e) { note(s, null, `main fixer check failed: ${(e as Error).message.split('\n')[0]}`); }
   for (const r of paused ? [] : [...s.runs]) {
     try { await watch(s, r, cfg, lim); } catch (e) { note(s, r.issue, `check failed: ${(e as Error).message.split('\n')[0]}`); }
@@ -502,11 +653,44 @@ async function tick(s: State) {
   // Every other open PR that is only behind the base branch gets it merged in, so the maintainer never has to press "Update branch".
   if (!paused) try { await syncBehind(s); } catch (e) { note(s, null, `branch sync check failed: ${(e as Error).message.split('\n')[0]}`); }
 
+  // Every other open PR gets the same three reviewers.
+  if (!paused && !untrusted && reviewsEveryPr(cfg)) try { await reviewOutside(s, cfg); } catch (e) { note(s, null, `reviews of other PRs failed: ${(e as Error).message.split('\n')[0]}`); }
+
   // The maintainer's comments become decisions on one rolling PR.
-  if (!paused) try { await scribe(s, cfg); } catch (e) { note(s, null, `decision log failed: ${(e as Error).message.split('\n')[0]}`); }
+  if (cfg.recordDecisions === false) { s.decisionInputs = []; s.unrecorded = null; }
+  else if (!paused) try { await scribe(s, cfg); } catch (e) { note(s, null, `decision log failed: ${(e as Error).message.split('\n')[0]}`); }
 
   // 5. Heartbeat.
   await heartbeat(s, cfg, queue);
+}
+
+/**
+ * Queue up to `want` ready issues for agents when this host has idle slots and nothing ready in its queue (agents.autoDispatch):
+ * the same issues the repo's next.sh offers (unclaimed, unassigned, no open blockers or sub-issues), minus excluded labels.
+ * They start on the next check through the usual queue, so claims, blockers and slots work as for issues sent by hand.
+ */
+let lastDispatchScan = 0;
+async function autoDispatch(s: State, cfg: ReturnType<typeof loadConfig>, want: number) {
+  // Reading every open issue and its blockers costs calls, so look every five minutes at most.
+  if (Date.now() - lastDispatchScan < 5 * 60_000) return;
+  lastDispatchScan = Date.now();
+  const ad = cfg.autoDispatch!;
+  const open = await forge.allOpenIssues();
+  const ranked = dispatchCandidates(open.map((i) => ({
+    number: i.number, labels: i.labels.map((l) => l.name), assignees: i.assignees.length, isPr: false, openSubIssues: i.openSubIssues,
+    milestone: i.milestone?.number ?? null, milestoneTitle: i.milestone?.title ?? null,
+  })), { exclude: ad.excludeLabels, milestones: ad.milestones });
+  let queued = 0;
+  for (const n of ranked) {
+    if (queued >= want) break;
+    const blockers = await forge.blockedBy(n).catch(() => null);
+    if (!blockers || blockers.some((b) => b.state === 'open')) continue;
+    await labels(n, [QUEUED_LABEL], []);
+    await comment(n, `agent-request: auto-dispatch (queued ${new Date().toISOString()}). ${HOST} had an idle agent slot and nothing ready in its queue, so the orchestrator queued the best ready issue (agents.autoDispatch). Remove \`${QUEUED_LABEL}\` or add \`${PAUSED_LABEL}\` to keep it for later.`).catch(() => undefined);
+    note(s, n, 'auto-dispatched: an agent slot was idle, so this ready issue was queued');
+    queued++;
+  }
+  if (!queued && ranked.length) note(s, null, `auto-dispatch: ${want} slot${want > 1 ? 's' : ''} idle, but no candidate issue is free of open blockers`);
 }
 
 /**
@@ -520,7 +704,7 @@ async function syncBehind(s: State) {
   if (Date.now() - lastSyncScan < 5 * 60_000) return;
   lastSyncScan = Date.now();
   const owned = [...s.runs.map((r) => r.pr ?? 0), s.mainFix?.pr ?? 0, s.decisionsPR ?? 0];
-  const open = (await forge.openPrs()).filter((p) => !p.draft && !owned.includes(p.number));
+  const open = (await forge.openPrs()).slice(0, 50).filter((p) => !p.draft && !owned.includes(p.number));
   const prs = [];
   for (const p of open) prs.push(await forge.pr(p.number));
   const cands = [];
@@ -539,13 +723,219 @@ async function syncBehind(s: State) {
   }
 }
 
+/* ---------- reviews of PRs no run here wrote (outside.ts) ---------- */
+/** On by default where the host has commit statuses to share the result with (GitHub). */
+const reviewsEveryPr = (cfg: ReturnType<typeof loadConfig>) => cfg.reviewEveryPr !== false && !!forge.statuses;
+let statusWarned = '';
+/** Write the reviews' result on a commit. False when GitHub refused it (the token needs "Commit statuses: write"), noted once per reason. */
+async function postStatus(s: State, sha: string, state: ReviewState, reviews: OutsideReview['reviews'], text = statusText(state, HOST, reviews)): Promise<boolean> {
+  try {
+    await forge.statuses!.write(sha, REVIEWS_CONTEXT, state, text);
+    statusWarned = '';
+    return true;
+  } catch (e) {
+    // Without the command: it names the commit, so the same refusal would be noted again for every commit.
+    const why = (e as Error).message.split('\n')[0].replace(/^Command failed: gh api .*?: gh: /, '');
+    if (why !== statusWarned) { statusWarned = why; note(s, null, `couldn't write the ${REVIEWS_CONTEXT} status (the GitHub token needs "Commit statuses: write"): ${why}`); }
+    return false;
+  }
+}
+const statusesOf = async (sha: string) => readStatuses(await forge.statuses!.read(sha), Date.now());
+const outsideRunning = (x: OutsideReview) => REVIEW_KINDS.some((k) => x.reviews[k]?.verdict === 'running');
+
+/**
+ * Whether `sha` is nothing but a merge of the base branch into `parent`, as "Update branch" makes: the tree must be
+ * exactly what git makes of the two parents, so a merge with an edit or a hand-resolved conflict in it is reviewed.
+ */
+async function baseMergeOf(sha: string, base: string): Promise<string | null> {
+  const git = (...a: string[]) => run$('git', ['-C', CHECKOUT, ...a], { maxBuffer: 8 * 1024 * 1024 }).then((x) => x.stdout.trim());
+  try {
+    const parents = (await git('rev-list', '--parents', '-n', '1', sha)).split(' ').slice(1);
+    if (parents.length !== 2) return null;
+    await git('merge-base', '--is-ancestor', parents[1], `origin/${base}`);
+    const merged = await git('merge-tree', '--write-tree', parents[0], parents[1]);
+    return merged === await git('rev-parse', `${sha}^{tree}`) ? parents[0] : null;
+  } catch { return null; } // a conflict, an unknown commit or an older git: review it
+}
+
+/** Watch the outside reviews that run, and start one more when there is room. */
+let lastOutsideScan = 0;
+async function reviewOutside(s: State, cfg: ReturnType<typeof loadConfig>) {
+  const list = (s.outside ??= []);
+  for (const x of list.filter(outsideRunning)) {
+    try { await watchOutside(s, x, cfg); } catch (e) { note(s, x.pr, `review check failed: ${(e as Error).message.split('\n')[0]}`); }
+    if (pausedNow(s)) return;
+  }
+  if (cfg.maxParallel === 0 || (s.outsideOffUntil ?? 0) > Date.now()) return; // a host set to start nothing, or signed out of Claude
+  // Listing the PRs costs calls, so look every five minutes at most.
+  if (Date.now() - lastOutsideScan < 5 * 60_000) return;
+  lastOutsideScan = Date.now();
+  const open = await forge.openPrs();
+  s.headsSeen = headsSeen(s.headsSeen ?? {}, open.map((p) => ({ number: p.number, sha: p.sha })), Date.now());
+
+  // The main fixer's PR counts as outside: its run has no reviewers of its own.
+  const owned = s.runs.map((r) => r.pr ?? 0);
+  const ownedBranches = s.runs.map((r) => r.branch);
+  for (const x of [...list]) {
+    const p = open.find((q) => q.number === x.pr);
+    const gone = !p || owned.includes(x.pr) || ownedBranches.includes(p.branch);
+    // The head moved on, so a verdict on the old one is no use: the new head is reviewed once it stands still.
+    if (outsideRunning(x) && (gone || p.sha !== x.sha)) { note(s, x.pr, `stopped its reviewers: ${gone ? 'the PR is closed or an agent here owns it' : 'a new commit was pushed'}`); await stopOutside(x); }
+    if (gone) list.splice(list.indexOf(x), 1);
+  }
+
+  const slots = Math.min(REVIEW_SLOTS.length, cfg.reviewParallel ?? 2);
+  const cands = outsideCandidates({
+    prs: open,
+    owned, ownedBranches, seen: s.headsSeen, now: Date.now(), hold: HOLD_LABEL, queue: 'mc:merge',
+  });
+  for (const c of cands) {
+    // Read s.outside again each time: startOutside replaces it, and a stale copy would never see the slots fill up.
+    const x = s.outside.find((y) => y.pr === c.number);
+    if (x && outsideRunning(x)) continue;
+    const again = c.labels.includes(REREVIEW_LABEL);
+    // A result never changes on its own, so it is read from GitHub once per commit.
+    const head = s.headsSeen[c.number];
+    if (head.done && !again) continue;
+    const st = await statusesOf(c.sha);
+    head.done = !!st.result;
+    if (st.heldBy && st.heldBy !== HOST) continue;
+    if (st.result && !(again && st.result === 'failure')) continue;
+    const p = open.find((q) => q.number === c.number)!;
+    await run$('git', ['-C', CHECKOUT, 'fetch', '-q', 'origin', p.base, c.sha]).catch(() => undefined);
+    // Only the base branch merged into a commit that passed: the pass carries over. That needs no room.
+    if (!st.result) {
+      let from: string | null = c.sha, passed = false;
+      for (let i = 0; i < 5 && !passed && (from = await baseMergeOf(from!, p.base)); i++) passed = (await statusesOf(from)).result === 'success';
+      if (passed && await postStatus(s, c.sha, 'success', {})) { note(s, c.number, `${c.sha.slice(0, 7)} only merges ${p.base} into a reviewed commit: its reviews carry over`); continue; }
+    }
+    if (s.outside.filter(outsideRunning).length >= slots) continue;
+    // A red or conflicting head will change anyway: review the one that fixes it.
+    if (prCi(await prChecks(c.sha).catch(() => []))?.ok === false) continue;
+    if ((await forge.pr(c.number)).mergeable === 'CONFLICTING') continue;
+    try { if (!(await startOutside(s, cfg, x, p, again))) break; } catch (e) {
+      head.at = Date.now(); // try again after the settle time, not on every check
+      note(s, c.number, `couldn't start its reviewers: ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
+}
+
+/** False: no room in this hour's budget, so nothing else starts on this check either. */
+async function startOutside(s: State, cfg: ReturnType<typeof loadConfig>, was: OutsideReview | undefined, p: OpenPull, again: boolean): Promise<boolean> {
+  const sha = p.sha, named = namedIssue(p.body);
+  const linked = named ? await forge.issue(named).catch(() => null) : null;
+  if (linked?.labels.some((l) => l.name === PAUSED_LABEL)) return true;
+  const base = `origin/${p.base}`;
+  const changed = (range: string) => run$('git', ['-C', CHECKOUT, 'diff', '--name-only', range], { maxBuffer: 32 * 1024 * 1024 }).then((o) => o.stdout.split('\n').filter(Boolean)).catch(() => null);
+  const reviews = { ...(was?.reviews ?? {}) };
+  if (again) for (const k of REVIEW_KINDS) if (reviews[k]?.verdict === 'fail') delete reviews[k];
+  const uiPass = reviews.ui?.verdict === 'pass' ? reviews.ui.sha : undefined;
+  const plan = cfg.fewerReviews === false ? { run: [...REVIEW_KINDS], kept: {} as Partial<Record<ReviewKind, string>> }
+    : reviewsToRun({ uiPaths: cfg.uiPaths, sha, reviews, prFiles: await changed(`${base}...${sha}`), sinceUiPass: uiPass && uiPass !== sha ? await changed(`${uiPass}..${sha}`) : null });
+  const now = Date.now();
+  s.launches = (s.launches ?? []).filter((t) => t > now - 3_600_000);
+  if (!outsideRoom(s.launches.length, plan.run.length, cfg.budget?.maxRunsPerHour ?? DEFAULT_BUDGET.maxRunsPerHour)) return false;
+
+  const x: OutsideReview = {
+    pr: p.number, issue: linked && !linked.isPr ? named! : p.number, title: p.title, key: `PR-${p.number}`, sha, dir: null,
+    reviews, round: (was?.round ?? 0) + (plan.run.length ? 1 : 0), history: was?.history ?? [],
+  };
+  for (const k of REVIEW_KINDS) if (plan.kept[k] && !reviews[k]) reviews[k] = { pid: null, log: '', verdict: 'pass', findings: [], sha, kept: plan.kept[k] };
+  // Take the commit, then read it back: when two hosts did, the first one has it.
+  if (!(await postStatus(s, sha, 'pending', reviews))) return false;
+  x.claimedAt = now;
+  if ((await statusesOf(sha)).heldBy !== HOST) return true;
+  if (again) await labels(p.number, [], [REREVIEW_LABEL]);
+  s.outside = [...(s.outside ?? []).filter((y) => y.pr !== p.number), x];
+  if (!plan.run.length) { await postStatus(s, sha, reviewState(reviews, sha, sha), reviews); return true; }
+  await launchOutside(s, cfg, x, plan.run, base);
+  note(s, p.number, `${plan.run.length} fresh reviewer${plan.run.length === 1 ? '' : 's'} (${plan.run.join(', ')}) started on ${sha.slice(0, 7)}: a PR no agent here wrote`);
+  return true;
+}
+
+/** Start reviewers in a worktree at exactly the commit under review, with its own ports for the UI reviewer's app. */
+async function launchOutside(s: State, cfg: ReturnType<typeof loadConfig>, x: OutsideReview, kinds: ReviewKind[], base: string) {
+  if (!x.dir) {
+    const dir = join(HOME, 'review-worktrees', `pr-${x.pr}`);
+    await removeWorktree(dir, true);
+    await run$('git', ['-C', CHECKOUT, 'worktree', 'prune']).catch(() => undefined);
+    await run$('git', ['-C', CHECKOUT, 'worktree', 'add', '-q', '--detach', dir, x.sha]);
+    x.dir = dir;
+    const used = (s.outside ?? []).filter((y) => y !== x && y.dir).map((y) => Number(readLog(join(y.dir!, '.worktree.env')).match(/^WORKTREE_SLOT=(\d+)$/m)?.[1]));
+    writeFileSync(join(dir, '.worktree.env'), reviewEnv(REVIEW_SLOTS.find((n) => !used.includes(n)) ?? REVIEW_SLOTS[0], x.pr, cfg.reviewPorts));
+    if (existsSync(join(CHECKOUT, '.env'))) copyFileSync(join(CHECKOUT, '.env'), join(dir, '.env'));
+  }
+  const scratch = join(HOME, 'review', x.key, x.sha.slice(0, 7));
+  mkdirSync(scratch, { recursive: true });
+  const ctx = await pack(s, cfg, x.issue, x.title.match(/\b[A-Z]{2,5}-\d+\b/)?.[0] ?? x.key, { pr: x.issue === x.pr ? null : x.pr, history: x.history });
+  for (const k of kinds) {
+    const rc = { ...DEFAULT_REVIEWERS[k], ...cfg.reviewers?.[k] };
+    const prompt = reviewerPrompt(k, { repo: REPO!, issue: x.issue, title: x.title, pr: x.pr, sha: x.sha, base, sources: rc.sources, scratch, instructions: rc.instructions, pack: ctx, outside: true });
+    const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], cfg.effort), cfg.model);
+    const p = claude(x.dir, prompt, args, `${x.key}-review-${k}`);
+    x.reviews[k] = { pid: p.pid, log: p.log, verdict: 'running', sha: x.sha };
+  }
+  s.launches = chargeLaunches(s.launches ?? [], kinds.length);
+}
+
+async function stopOutside(x: OutsideReview) {
+  for (const k of REVIEW_KINDS) if (x.reviews[k]?.verdict === 'running') { stop(x.reviews[k]!.pid); delete x.reviews[k]; }
+  if (x.dir) { await removeWorktree(x.dir, true); x.dir = null; }
+}
+
+async function watchOutside(s: State, x: OutsideReview, cfg: ReturnType<typeof loadConfig>) {
+  const retry: ReviewKind[] = [];
+  for (const k of REVIEW_KINDS) {
+    const rv = x.reviews[k]; if (!rv || rv.verdict !== 'running') continue;
+    const hung = alive(rv.pid) && quietMinutes(rv.log) >= REVIEW_STALL_MINUTES;
+    if (hung) stop(rv.pid);
+    else if (alive(rv.pid)) continue;
+    const done = hung ? null : parseResult(readLog(rv.log));
+    const limited = usageLimit(done?.text, Date.now(), lastWrite(rv.log));
+    if (limited) {
+      // The limit isn't a verdict: drop this round's open reviews. The commit is picked up again after the reset.
+      limitHit(s, limited, `${prRef(x.pr)}'s reviewers`, rv.log);
+      await stopOutside(x);
+      return;
+    }
+    if (done && !done.ok && signedOut(done.text)) {
+      await stopOutside(x);
+      s.outsideOffUntil = Date.now() + SIGNED_OUT_MS;
+      await postStatus(s, x.sha, 'pending', {}, RELEASED);
+      note(s, x.pr, `Claude's sign-in on ${HOST} failed, so its reviews go to another host. Sign in with \`claude auth login\`; this host tries again in an hour`);
+      return;
+    }
+    const v = done ? parseVerdict(done.text) : null;
+    if (!v && !(x.retried ?? []).includes(k)) { (x.retried ??= []).push(k); retry.push(k); continue; }
+    const got = v ?? { verdict: 'fail' as const, findings: [{ title: 'No verdict', detail: `The reviewer ended twice without a verdict. Add the \`${REREVIEW_LABEL}\` label to review this commit again.` }] };
+    // Comment first: if GitHub refuses it, the verdict is read again on the next check.
+    await forge.prComment(x.pr, reviewComment(k, x.sha, got, x.round));
+    rv.verdict = got.verdict; rv.findings = got.findings;
+    x.history.push({ round: x.round, kind: k, verdict: got.verdict, findings: got.findings });
+    note(s, x.pr, `${k} review: ${got.verdict}${got.findings.length ? ` (${got.findings.length} blocking)` : ''}`);
+  }
+  if (retry.length) {
+    note(s, x.pr, `${retry.join(', ')} review ended without a verdict: started again once`);
+    await launchOutside(s, cfg, x, retry, `origin/${(await forge.pr(x.pr)).base}`);
+  }
+  if (outsideRunning(x)) {
+    if (Date.now() - (x.claimedAt ?? 0) > CLAIM_REFRESH_MS && await postStatus(s, x.sha, 'pending', x.reviews)) x.claimedAt = Date.now();
+    return;
+  }
+  await finishOutside(s, x);
+}
+async function finishOutside(s: State, x: OutsideReview) {
+  await postStatus(s, x.sha, reviewState(x.reviews, x.sha, x.sha), x.reviews);
+  if (x.dir) { await removeWorktree(x.dir, true); x.dir = null; }
+}
+
 async function observe(r: Run): Promise<Observation> {
   const log = readLog(r.log);
   r.sessionId ??= parseSessionId(log);
   const authorAlive = alive(r.pid);
   const issue = await forge.issue(r.issue);
   const prs = await forge.prsByHead(r.branch);
-  let p = prs.find((x) => x.state === 'OPEN') ?? prs.find((x) => x.state === 'MERGED') ?? prs[0];
+  let p: ForgePull | undefined = runPr(prs, r.since);
   // No PR on the agent's branch: the agent may be working on a PR opened from another branch that closes this issue.
   // (The search API has a tight limit, so only once the author has stopped or the run already knows its PR.)
   if ((!p || p.state === 'CLOSED') && (!authorAlive || r.pr)) {
@@ -566,6 +956,7 @@ async function observe(r: Run): Promise<Observation> {
   const reviewers: Observation['reviewers'] = {};
   let limitedUntil: number | null = null;
   const limitedReviews: ReviewKind[] = [];
+  let limitedLog: string | null = null;
   for (const k of REVIEW_KINDS) {
     const rv = r.reviews[k]; if (!rv || rv.verdict !== 'running') continue;
     // A reviewer that has written nothing for this long is hung: stop it, and step() starts fresh ones on the head once.
@@ -575,26 +966,70 @@ async function observe(r: Run): Promise<Observation> {
       continue;
     }
     const done = alive(rv.pid) ? null : parseResult(readLog(rv.log));
-    const limited = usageLimit(done?.text);
-    if (limited) { limitedUntil = Math.max(limitedUntil ?? 0, limited); limitedReviews.push(k); continue; }
+    const limited = usageLimit(done?.text, Date.now(), lastWrite(rv.log));
+    if (limited) { limitedUntil = Math.max(limitedUntil ?? 0, limited); limitedReviews.push(k); limitedLog ??= rv.log; continue; }
     reviewers[k] = { alive: alive(rv.pid), result: done ? parseVerdict(done.text) ?? { verdict: 'fail', findings: [{ title: 'No verdict', detail: `The reviewer finished without a JSON verdict. Its last words: ${done.text.slice(-300)}` }] } : null };
   }
+  // A head this host added to the merge queue that the queue took out again without merging it.
+  let ejected: Observation['ejected'] = null;
+  if (p && p.state === 'OPEN' && r.state === 'ready' && r.queuedSha && r.queuedSha === p.headRefOid) {
+    const events = await forge.queue?.events(p.number).catch(() => []) ?? [];
+    if (ejectedFromQueue(events, (r.queuedAt ?? 0) - 60_000)) {
+      // GitHub also takes a PR out of the queue as it merges it: only an open PR, read again now, was ejected.
+      const again = await forge.pr(p.number).catch(() => null);
+      if (again && again.state === 'OPEN') ejected = await queueFailure(p.number);
+    }
+  }
   return {
-    authorAlive, authorResult: authorAlive ? null : parseResult(log), question: authorAlive || p ? null : openQuestion(await comments(r.issue, null)), quietMinutes: quietMinutes(r.log), issueClosed: issue.state === 'closed',
+    ejected,
+    authorAlive, authorResult: authorAlive ? null : parseResult(log), authorResultAt: authorAlive ? null : lastWrite(r.log), question: authorAlive || p ? null : openQuestion(await comments(r.issue, null)), quietMinutes: quietMinutes(r.log), issueClosed: issue.state === 'closed',
     pr: p ? { number: p.number, state: p.state === 'OPEN' ? 'open' : p.state === 'MERGED' ? 'merged' : 'closed', headSha: p.headRefOid } : null, ci, reviewers,
     conflict: p?.state === 'OPEN' && p.mergeable === 'CONFLICTING',
     behind: p?.state === 'OPEN' && p.mergeStateStatus === 'BEHIND', headParents, mainPassing: mainState.passing,
-    limitedUntil, limitedReviews,
+    limitedUntil, limitedReviews, limitedLog,
     released: !authorAlive && !p && !(issue.assignees ?? []).length && !issue.labels.some((l) => l.name === 'status:in-progress'),
+    paused: issue.labels.some((l) => l.name === PAUSED_LABEL),
   };
+}
+
+/** The checks that failed in a PR's latest merge-queue run, and the error lines of the first failed job's log. */
+async function queueFailure(pr: number): Promise<{ checks: string[]; detail: string }> {
+  const q = forge.queue!;
+  const runs = await q.runs().catch(() => []);
+  let jobs: QueueJob[] = [];
+  for (const run of queueRuns(runs, pr).slice(0, 5)) {
+    jobs = failedQueueJobs(await q.jobs(run.id).catch(() => []));
+    if (jobs.length) break;
+  }
+  const checks = [...new Set(jobs.map((j) => j.name))];
+  const first = jobs.find((j) => !/ci-ok/.test(j.name)) ?? jobs[0];
+  let detail = '';
+  if (first) {
+    const log = await q.jobLog(first.id).catch(() => '');
+    detail = log.split('\n').map((l) => l.replace(/^\S+Z /, '')).filter((l) => /FAILED|ERROR|Error|error:|##\[error\]|Multiple head/.test(l)).slice(-25).join('\n').slice(-3000);
+  }
+  return { checks, detail };
 }
 
 async function watch(s: State, r: Run, cfg: ReturnType<typeof loadConfig>, lim: { maxFixRounds: number; stallMinutes: number }) {
   const o = await observe(r);
+  try { await watchRun(s, r, o, cfg, lim); } finally { if (reviewsEveryPr(cfg)) await postRunStatus(s, r, o); }
+}
+/** The `mission-control/reviews` status on the head of a run's PR: written when it changes, and again while it is pending so no other host takes the PR. */
+async function postRunStatus(s: State, r: Run, o: Observation) {
+  if (o.pr?.state !== 'open') return;
+  const state = reviewState(r.reviews, r.reviewedSha, o.pr.headSha);
+  const now = `${o.pr.headSha}:${state}`;
+  if (r.reviewStatus === now && (state !== 'pending' || Date.now() - (r.reviewStatusAt ?? 0) < CLAIM_REFRESH_MS)) return;
+  if (await postStatus(s, o.pr.headSha, state, r.reviews)) { r.reviewStatus = now; r.reviewStatusAt = Date.now(); }
+}
+async function watchRun(s: State, r: Run, o: Observation, cfg: ReturnType<typeof loadConfig>, lim: { maxFixRounds: number; stallMinutes: number }) {
   if (o.pr) r.pr = o.pr.number;
   await readOwnerComments(s, r);
+  await proceedUnanswered(s, r, cfg);
   if (await answerWaiting(s, r, cfg)) return;
   if (r.halted) return; // stopped by the railguard: wait for the maintainer's reply
+  reserveGuard(s, r, o);
   if (await afterLimit(s, r, o, cfg)) return;
   for (const a of step(r, o, lim)) await act(s, r, a, o, cfg);
   if (r.state === 'ready' && o.pr?.state === 'open' && cfg.autoMerge?.enabled) await autoMerge(s, r, o, cfg);
@@ -612,19 +1047,21 @@ async function afterLimit(s: State, r: Run, o: Observation, cfg: ReturnType<type
     const p = r.sessionId ? claude(r.dir, LIMIT_RESUME_PROMPT, authorArgs(cfg.claudeArgs, r), `${r.key}-resume`, r.sessionId)
       : claude(r.dir, authorPrompt({ issue: r.issue, title: r.title, pack: await pack(s, cfg, r.issue, r.key, r) }), authorArgs(cfg.claudeArgs, r), `${r.key}-resume`);
     r.pid = p.pid; r.log = p.log;
-    note(s, r.issue, 'resumed the agent after the usage limit reset');
+    note(s, r.issue, 'resumed the agent after the usage limit');
     return true;
   }
-  const authorLimited = !o.authorAlive ? usageLimit(o.authorResult?.text) : null;
+  const authorLimited = !o.authorAlive ? usageLimit(o.authorResult?.text, Date.now(), o.authorResultAt ?? Date.now()) : null;
   if (o.limitedReviews?.length) {
     for (const k of o.limitedReviews) delete r.reviews[k];
+    // A round the usage limit cut off is not a review of the commit: don't count it toward the loop railguard.
+    r.reviewRounds = refundReview(r.reviewRounds, r.reviewedSha);
     r.reviewedSha = null;
     await labels(r.issue, [], o.limitedReviews.map((k) => `review:${k}:running`));
   }
   if (authorLimited) r.limitResume = true;
   const until = Math.max(authorLimited ?? 0, o.limitedUntil ?? 0);
   if (!until) return false;
-  pause(s, until, `#${r.issue}${authorLimited ? "'s agent" : "'s reviewers"}`);
+  limitHit(s, until, `#${r.issue}${authorLimited ? "'s agent" : "'s reviewers"}`, authorLimited ? r.log : o.limitedLog);
   return true;
 }
 
@@ -677,6 +1114,14 @@ async function setState(s: State, r: Run, st: AgentState, why?: string) {
 async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<typeof loadConfig>) {
   switch (a.do) {
     case 'state': if (a.synced) r.syncNoted = a.synced; return setState(s, r, a.state, a.note);
+    case 'stop-author': {
+      // Ask once, then force it if the same process is still there on a later pass.
+      if (r.hungStopped === r.pid) { try { if (r.pid) process.kill(-r.pid, 'SIGKILL'); } catch { try { if (r.pid) process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } } return; }
+      stop(r.pid); r.hungStopped = r.pid;
+      await comment(r.issue, `<!-- mc --> **Stopped a hung agent.** ${a.note}`);
+      note(s, r.issue, `stopped the hung author session (pid ${r.pid ?? '?'})`);
+      return;
+    }
     case 'sync': {
       // GitHub merges the base branch into the PR branch (never a rebase), so the reviewed commits stay as they are.
       r.syncFrom = a.sha;
@@ -717,36 +1162,52 @@ async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<
       if (a.note) await comment(r.issue, `**Done.** ${a.note}`);
       // Free the worktree too, or the start command still counts it against its nine slots.
       note(s, r.issue, await removeWorktree(r.dir, !a.note));
-      note(s, r.issue, a.note ? 'done: released without a PR, slot freed' : `done: ${prRef(r.pr ?? '?')} merged, slot freed`);
+      note(s, r.issue, a.log ? `done: ${a.log}, slot freed` : a.note ? 'done: released without a PR, slot freed' : `done: ${prRef(r.pr ?? '?')} merged, slot freed`);
       return;
     }
     case 'review': {
-      if (!(await allow(s, cfg, r, 'review', REVIEW_KINDS.length, a.sha))) return;
       if (a.restart) {
-        // One reviewer hung: stop the others on this head too, so all three verdicts come from the same fresh round.
-        for (const k of REVIEW_KINDS) if (r.reviews[k]?.verdict === 'running') stop(r.reviews[k]!.pid);
+        // One reviewer hung: only the reviewers without a verdict on this head start again.
+        for (const k of REVIEW_KINDS) if (r.reviews[k]?.verdict === 'running') { stop(r.reviews[k]!.pid); delete r.reviews[k]; }
         (r.reviewRestarts ??= []).push(a.sha);
-        note(s, r.issue, `a reviewer wrote nothing for ${REVIEW_STALL_MINUTES} minutes, so it was stopped; starting fresh reviewers on ${a.sha.slice(0, 7)}`);
+        note(s, r.issue, `a reviewer wrote nothing for ${REVIEW_STALL_MINUTES} minutes, so it was stopped; starting it again on ${a.sha.slice(0, 7)}`);
       }
       // Bring the worktree to the PR head the reviewers should see.
       await run$('git', ['-C', r.dir, 'fetch', '-q', 'origin', r.branch]).catch(() => undefined);
       await run$('git', ['-C', r.dir, 'merge', '-q', '--ff-only', 'FETCH_HEAD']).catch(() => undefined);
-      const base = (await forge.pr(o.pr!.number).then((x) => x.base).catch(() => 'main')) || 'main';
+      const base = (await forge.pr(o.pr!.number).then((x) => x.base).catch(() => BASE)) || BASE;
+      // Which reviewers this commit needs (reviewsToRun): a file list that can't be read means "run it".
+      const changed = (range: string) => run$('git', ['-C', r.dir, 'diff', '--name-only', range], { maxBuffer: 32 * 1024 * 1024 }).then((x) => x.stdout.split('\n').filter(Boolean)).catch(() => null);
+      const uiPass = r.reviews.ui?.verdict === 'pass' ? r.reviews.ui.sha : undefined;
+      const plan = cfg.fewerReviews === false
+        ? { run: [...REVIEW_KINDS], kept: {} as Partial<Record<ReviewKind, string>> }
+        : reviewsToRun({ uiPaths: cfg.uiPaths, sha: a.sha, reviews: r.reviews, prFiles: await changed(`origin/${base}...${a.sha}`), sinceUiPass: uiPass && uiPass !== a.sha ? await changed(`${uiPass}..${a.sha}`) : null });
+      if (plan.run.length && !(await allow(s, cfg, r, 'review', plan.run.length, a.sha))) return;
+      for (const k of REVIEW_KINDS) {
+        const why = plan.kept[k]; if (!why) continue;
+        const had = r.reviews[k];
+        if (had?.verdict === 'pass' || had?.verdict === 'fail') had.kept = why;
+        else {
+          r.reviews[k] = { pid: null, log: '', verdict: 'pass', findings: [], sha: a.sha, kept: why };
+          await labels(r.issue, [`review:${k}:pass`], [`review:${k}:running`, `review:${k}:fail`]);
+        }
+        note(s, r.issue, `${k} review not run again: ${why}`);
+      }
+      r.reviewedSha = a.sha;
+      if (!plan.run.length) return;
       const scratch = join(HOME, 'review', r.key, a.sha.slice(0, 7));
       mkdirSync(scratch, { recursive: true });
       const ctx = await pack(s, cfg, r.issue, r.key, r);
-      const old = REVIEW_KINDS.flatMap((k) => (['running', 'pass', 'fail'] as const).map((v) => `review:${k}:${v}`));
-      for (const k of REVIEW_KINDS) {
+      for (const k of plan.run) {
         const rc = { ...DEFAULT_REVIEWERS[k], ...cfg.reviewers?.[k] };
         const prompt = reviewerPrompt(k, { repo: REPO!, issue: r.issue, title: r.title, pr: o.pr!.number, sha: a.sha, base: `origin/${base}`, sources: rc.sources, scratch, instructions: rc.instructions, pack: ctx });
         const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], r.effort ?? cfg.effort), r.model ?? cfg.model);
         const p = claude(r.dir, prompt, args, `${r.key}-review-${k}`);
-        r.reviews[k] = { pid: p.pid, log: p.log, verdict: 'running' };
+        r.reviews[k] = { pid: p.pid, log: p.log, verdict: 'running', sha: a.sha };
       }
-      r.reviewedSha = a.sha;
-      await labels(r.issue, REVIEW_KINDS.map((k) => `review:${k}:running`), old.filter((l) => !l.endsWith(':running')));
+      await labels(r.issue, plan.run.map((k) => `review:${k}:running`), plan.run.flatMap((k) => [`review:${k}:pass`, `review:${k}:fail`]));
       await setState(s, r, 'reviewing');
-      note(s, r.issue, `3 fresh reviewers started on ${a.sha.slice(0, 7)} (${prRef(o.pr!.number)})`);
+      note(s, r.issue, `${plan.run.length} fresh reviewer${plan.run.length === 1 ? '' : 's'} (${plan.run.join(', ')}) started on ${a.sha.slice(0, 7)} (${prRef(o.pr!.number)})`);
       return;
     }
     case 'record-reviews': {
@@ -763,10 +1224,14 @@ async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<
     }
     case 'resume': {
       // A fix for a failing PR waits its turn: one agent at a time, across hosts, until the PR being fixed is merged.
-      if (a.repair && repairAllow !== r.issue && !(await priorityRepair(s, r))) {
+      if (a.repair && !repairAllow.has(r.issue) && !(await priorityRepair(s, r))) {
         if (r.state !== 'repair-queued') await setState(s, r, 'repair-queued');
         r.note = s.repairWhy || 'Waiting for the repair queue.';
         return;
+      }
+      if (a.eject) {
+        r.ejectedSha = a.eject; r.queuedSha = undefined;
+        await comment(r.issue, `**The merge queue took ${prRef(r.pr ?? '?')} out without merging it.** Its agent is looking at the failed queue run now; the PR goes back to the queue once it is green again.`).catch(() => undefined);
       }
       if (a.nextRound) r.round += 1;
       if (a.nudge) r.nudged = true;
@@ -792,7 +1257,7 @@ async function priorityRepair(s: State, r: Run): Promise<boolean> {
 }
 
 /** The issue whose agent may fix its PR in this check (null: none of this host's). Set by repairQueue each check. */
-let repairAllow: number | null = null;
+let repairAllow = new Set<number>();
 /** The default branch's head and its checks, as read by this check's repair queue. */
 let mainState: { branch: string; sha: string; failing: string[]; passing: string[]; pending: boolean } = { branch: 'main', sha: '', failing: [], passing: [], pending: true };
 
@@ -800,8 +1265,9 @@ let mainState: { branch: string; sha: string; failing: string[]; passing: string
  * Decide whose failing PR is fixed now. The lock is the mc:repairing label on one issue, so every host shares one
  * queue. It is held until that PR is merged (or the issue needs the maintainer), and nothing is fixed while the base branch is red.
  */
-async function repairQueue(s: State) {
-  repairAllow = null;
+async function repairQueue(s: State, cfg: ReturnType<typeof loadConfig>) {
+  repairAllow = new Set();
+  const lanes = Math.max(1, cfg.repairLanes ?? 1);
   const mine = s.runs.map((r) => r.issue);
   // A holder whose agent has gone quiet gives the lock up, so the PRs behind it aren't waiting on nobody.
   for (const r of s.runs) if (r.repairing && r.state === 'stalled' && givesUpLock(r.state)) await releaseRepair(s, r, 'its agent has gone quiet');
@@ -814,45 +1280,72 @@ async function repairQueue(s: State) {
   // fails for reasons outside the code, must not hold every PR or start the main fixer.
   const required = await forge.requiredChecks(branch);
   const checks = { check_runs: requiredRuns(all.check_runs, required) };
-  const mainFailing = failingChecks(checks.check_runs).map((c) => `${branch}: ${c}`);
   const mainSha = await forge.branchSha(branch);
+  // A red required check on the default branch's head gets one re-run of its failed jobs before the branch counts as red:
+  // a flaky run would otherwise hold every merge and every repair. While the
+  // re-run runs, the branch is pending, not red; if it fails again, the branch is red and the main fixer takes over.
+  let failingNow = failingChecks(checks.check_runs);
+  if (failingNow.length && branchSha && cfg.autopilot?.mainRerun !== false && s.mainRerunSha !== branchSha) {
+    s.mainRerunSha = branchSha;
+    const rerun = await forge.rerunFailed(branchSha).catch((e) => { note(s, null, `couldn't re-run ${branch}'s failed jobs: ${(e as Error).message.split('\n')[0]}`); return []; });
+    if (rerun.length) { note(s, null, `${branch} failed ${failingNow.join(', ')} at ${branchSha.slice(0, 7)}: re-ran the failed jobs once before treating it as red`); failingNow = []; }
+  }
+  const mainFailing = failingNow.map((c) => `${branch}: ${c}`);
   mainState = {
-    branch, sha: mainSha, failing: failingChecks(checks.check_runs),
+    branch, sha: mainSha, failing: failingNow,
     passing: [...new Set(all.check_runs.filter((c) => c.status === 'completed' && (c.conclusion === 'success' || c.conclusion === 'skipped' || c.conclusion === 'neutral')).map((c) => c.name))],
-    pending: checksPending(all.check_runs, required),
+    pending: checksPending(all.check_runs, required) || (!failingNow.length && failingChecks(checks.check_runs).length > 0),
   };
   const waiting = s.runs.filter((r) => r.state === 'repair-queued' && r.pr);
-  let ranked = waiting.map((r) => r.issue);
-  if (!mainFailing.length && !held.length && waiting.length > 1) {
-    const files = (n: number) => forge.prFiles(n);
-    const open = (await forge.openPrs()).slice(0, 30);
-    const openPrs = [];
-    for (const p of open) openPrs.push({ number: p.number, files: await files(p.number).catch(() => []) });
-    const cands = [];
-    for (const r of waiting) {
-      const blocking = await forge.blocking(r.issue).catch(() => []);
-      cands.push({ issue: r.issue, pr: r.pr!, files: openPrs.find((p) => p.number === r.pr)?.files ?? [], blocks: blocking.filter((b) => b.state === 'open').length,
-        rank: await forge.issue(r.issue).then((i) => nextRank(i.labels.map((l) => l.name))).catch(() => Infinity) });
-    }
-    ranked = rankRepairs(cands, openPrs);
-  }
-  let turn = repairTurn({ holders: held, mine, ranked, mainFailing });
-  if (turn.take !== null) {
-    await labels(turn.take, [REPAIR_LABEL], []);
-    held = await holders();
-    turn = repairTurn({ holders: held, mine, ranked, mainFailing });
-  }
-  // A lock this host took in a race it lost goes back.
+  // A lane held too long while its PR is only in review or waiting goes back, so the others aren't held up (agents.repairMaxMinutes).
   for (const r of s.runs) {
-    if (held.length > 1 && held.includes(r.issue) && r.issue !== Math.min(...held)) { await labels(r.issue, [], [REPAIR_LABEL]); r.repairing = false; }
-    if (turn.allow === r.issue && !r.repairing) { r.repairing = true; note(s, r.issue, 'its turn in the repair queue: the agent fixes this PR while the others wait'); }
+    if (r.repairing && holdExpired({ since: r.repairingSince, state: r.state, maxMinutes: cfg.repairMaxMinutes, others: waiting.length, now: Date.now() })) {
+      await releaseRepair(s, r, `held its lane over ${cfg.repairMaxMinutes} minutes without a fix running`);
+      held = await holders();
+    }
   }
-  repairAllow = turn.allow;
+  let ranked = waiting.map((r) => r.issue);
+  const files: Record<number, string[]> = {};
+  if (!mainFailing.length && waiting.length && (lanes > 1 || (!held.length && waiting.length > 1))) {
+    const open = (await forge.openPrs()).slice(0, 30);
+    const openPrs: { number: number; body: string; files: string[] }[] = [];
+    for (const p of open) openPrs.push({ number: p.number, body: p.body, files: await forge.prFiles(p.number).catch(() => []) });
+    // Each issue's PR files: this host's runs know their PR; other hosts' lanes are found by the PR that names the issue.
+    const prOf = (issue: number) => s.runs.find((r) => r.issue === issue)?.pr
+      ?? openPrs.find((p) => new RegExp(`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of)\\s+#${issue}\\b`, 'i').test(p.body))?.number;
+    for (const i of [...held, ...waiting.map((r) => r.issue)]) { const pr = prOf(i); files[i] = openPrs.find((p) => p.number === pr)?.files ?? []; }
+    if (waiting.length > 1) {
+      const cands = [];
+      for (const r of waiting) {
+        const blocking = await forge.blocking(r.issue).catch(() => []);
+        cands.push({ issue: r.issue, pr: r.pr!, files: files[r.issue] ?? [], blocks: blocking.filter((b) => b.state === 'open').length,
+          rank: await forge.issue(r.issue).then((i) => nextRank(i.labels.map((l) => l.name))).catch(() => Infinity) });
+      }
+      ranked = rankRepairs(cands, openPrs);
+    }
+  }
+  let turn = repairTurns({ holders: held, mine, ranked, mainFailing, lanes, files });
+  if (turn.take.length) {
+    for (const i of turn.take) await labels(i, [REPAIR_LABEL], []);
+    held = await holders();
+    turn = repairTurns({ holders: held, mine, ranked: ranked.filter((i) => !turn.take.includes(i)), mainFailing, lanes, files });
+  }
+  // A lane this host took in a race it lost goes back (beyond the lane count, the lowest issue numbers win).
+  const kept = [...held].sort((a, b) => a - b).slice(0, lanes);
+  for (const r of s.runs) {
+    if (held.includes(r.issue) && !kept.includes(r.issue)) { await labels(r.issue, [], [REPAIR_LABEL]); r.repairing = false; r.repairingSince = undefined; }
+    if (turn.allow.includes(r.issue) && !r.repairing) {
+      r.repairing = true; r.repairingSince = Date.now();
+      note(s, r.issue, lanes > 1 ? 'its turn in the repair queue: the agent fixes this PR alongside the other lanes' : 'its turn in the repair queue: the agent fixes this PR while the others wait');
+    }
+  }
+  repairAllow = new Set(turn.allow);
   if (turn.why !== (s.repairWhy ?? '')) { s.repairWhy = turn.why; if (turn.why && waiting.length) note(s, null, `repair queue: ${turn.why}`); }
 }
 async function releaseRepair(s: State, r: Run, why: string) {
   await labels(r.issue, [], [REPAIR_LABEL]);
   r.repairing = false;
+  r.repairingSince = undefined;
   note(s, r.issue, `left the repair queue (${why}); the next failing PR can be fixed`);
 }
 
@@ -948,15 +1441,30 @@ async function mainFixer(s: State, cfg: ReturnType<typeof loadConfig>) {
 async function autoMerge(s: State, r: Run, o: Observation, cfg: ReturnType<typeof loadConfig>) {
   const pr = o.pr!;
   const p = await forge.pr(pr.number);
+  const queue = !!cfg.autoMerge?.queue && !!forge.queue;
   const issue = await forge.issue(r.issue);
   const files = await forge.prFiles(pr.number);
   const verdict = mergeCheck({
     enabled: true, state: r.state, reviewedSha: r.reviewedSha, headSha: p.headRefOid, headBranch: p.headRef, ci: o.ci, behind: !!o.behind, conflict: !!o.conflict,
     labels: [...p.labels, ...issue.labels.map((l) => l.name)], files, protect: autoMergeProtect(cfg.autoMerge), peNotes: r.peNotes?.length ?? 0,
-    main: { failing: mainState.failing, pending: mainState.pending },
+    openQuestion: !!openQuestion(await comments(r.issue, pr.number)),
+    main: { failing: mainState.failing, pending: mainState.pending }, queue,
   });
   if (!verdict.merge) {
     if (r.mergeWhy !== verdict.why) { r.mergeWhy = verdict.why; note(s, r.issue, `not merging ${prRef(pr.number)} on its own: ${verdict.why}`); }
+    return;
+  }
+  if (queue) {
+    // The queue merges it once its group passes; a new head commit drops it from the queue and it is added again.
+    if (r.queuedSha === p.headRefOid) return;
+    try {
+      await forge.queue!.add(pr.number, p.headRefOid);
+      r.queuedSha = p.headRefOid; r.queuedAt = Date.now();
+      await comment(r.issue, `**Added ${prRef(pr.number)} to the merge queue.** All three reviewers passed this commit, every check was green, and it changes no path ${owner()} merges. The queue tests it on top of ${mainState.branch} with the PRs queued alongside it, then merges it. Add \`${HOLD_LABEL}\` to a PR to keep it for yourself.`).catch(() => undefined);
+      note(s, r.issue, `added ${prRef(pr.number)} to the merge queue (every safeguard held)`);
+    } catch (e) {
+      note(s, r.issue, `couldn't add ${prRef(pr.number)} to the merge queue: ${(e as Error).message.split('\n')[0]}`);
+    }
     return;
   }
   try {
@@ -971,13 +1479,45 @@ async function autoMerge(s: State, r: Run, o: Observation, cfg: ReturnType<typeo
   }
 }
 
+/** The last 64 KB of a file: enough for a run's result line without reading a long log every check. */
+function tail(p: string): string {
+  const fd = openSync(p, 'r');
+  try {
+    const size = statSync(p).size, n = Math.min(size, 65_536), buf = Buffer.alloc(n);
+    readSync(fd, buf, 0, n, size - n);
+    return buf.toString('utf8');
+  } finally { closeSync(fd); }
+}
+/** Read the runs that finished since the last check into usage.json, and summarize them for the heartbeat. */
+function usage(): UsageSummary | undefined {
+  try {
+    const read = existsSync(USAGE_FILE) ? JSON.parse(readFileSync(USAGE_FILE, 'utf8')) as { v?: number; seen: string[]; runs: RunUsage[] } : null;
+    const u = read?.v === USAGE_VERSION ? read : { v: USAGE_VERSION, seen: [], runs: [] };
+    const seen = new Set(u.seen);
+    const files = readdirSync(LOGS).filter((f) => f.endsWith('.log')).map((name) => {
+      const p = join(LOGS, name);
+      return { name, mtimeMs: statSync(p).mtimeMs, tail: () => tail(p), read: () => readFileSync(p, 'utf8') };
+    });
+    const fresh = collect(files, seen);
+    const before = u.seen.length;
+    const runs = prune([...u.runs, ...fresh], seen);
+    if (fresh.length || seen.size !== before || read?.v !== USAGE_VERSION) writeFileSync(USAGE_FILE, JSON.stringify({ v: USAGE_VERSION, seen: [...seen], runs }));
+    return runs.length ? summarize(runs) : undefined;
+  } catch (e) {
+    console.error(`usage: ${(e as Error).message}`);
+    return undefined;
+  }
+}
+
 async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { issue: number; key: string; waitingOn: number[] }[]) {
+  const spend = usage();
   const status: OrchestratorStatus = {
     host: HOST, at: new Date().toISOString(), intervalSeconds: wait, maxParallel: cfg.maxParallel,
     agents: s.runs.map((r) => ({ issue: r.issue, key: r.key, name: r.name, state: r.state, round: r.round, pr: r.pr, since: r.since, note: r.note })),
     queue: queue.map((q) => ({ issue: q.issue, key: q.key, waitingOn: q.waitingOn })),
     log: s.log.slice(0, 25),
     ...(s.statusIssue ? { issue: s.statusIssue } : {}), restartable: SUPERVISED, ...(s.holdStarts ? { startsOnHold: true } : {}),
+    ...(spend ? { usage: spend } : {}),
   };
   const fingerprint = JSON.stringify({ ...status, at: '', intervalSeconds: 0 });
   changed = fingerprint !== s.lastStatus;
@@ -1030,7 +1570,8 @@ function stillOwner() {
 /** Waits `seconds`, but checks again sooner, at the base interval, when an agent, reviewer or scribe it started has
  * exited. That needs no GitHub call, so a slowed-down host still reacts to finished work within a minute. */
 async function sleepUntilDue(s: State, seconds: number) {
-  const pids = [...s.runs.flatMap((r) => [r.pid, ...Object.values(r.reviews).map((v) => v?.pid ?? null)]), s.scribe?.pid ?? null]
+  const pids = [...s.runs.flatMap((r) => [r.pid, ...Object.values(r.reviews).map((v) => v?.pid ?? null)]), s.scribe?.pid ?? null,
+    ...(s.outside ?? []).flatMap((x) => Object.values(x.reviews).map((v) => v?.pid ?? null))]
     .filter((p): p is number => alive(p));
   for (let left = seconds; left > 0; left -= INTERVAL) {
     await new Promise((r) => setTimeout(r, Math.min(left, INTERVAL) * 1000));

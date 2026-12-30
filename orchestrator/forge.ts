@@ -4,12 +4,16 @@
  * "PR" with a head commit, and CI is a list of check runs. Each forge maps its own API into them.
  */
 import type { ForgeKind } from '../shared/forge';
+import type { CommitStatus } from './outside';
+import type { QueueJob } from './plan';
 
 export interface ForgeIssue {
   number: number; title: string; state: 'open' | 'closed'; body: string;
-  labels: { name: string }[]; assignees: { login: string }[]; milestone: { title: string } | null;
+  labels: { name: string }[]; assignees: { login: string }[]; milestone: { title: string; number?: number } | null;
   /** Open sub-issues (GitHub sub-issues); 0 where the host has none. */
   openSubIssues: number;
+  /** GitHub numbers issues and PRs together, so an "issue" may be a PR. */
+  isPr?: boolean;
 }
 
 /** A change request in the shape the planner reads (see restPr in plan.ts). */
@@ -19,6 +23,14 @@ export interface ForgePull {
   mergeable: string;
   /** GitHub's mergeStateStatus: BEHIND (only out of date with the base), CLEAN, DIRTY, BLOCKED, UNKNOWN… */
   mergeStateStatus: string;
+  /** When it was merged, where the host says. */
+  mergedAt?: string | null;
+}
+/** An open change request as the list call gives it (no mergeability). */
+export interface OpenPull {
+  number: number; draft: boolean; title: string; body: string; sha: string; branch: string; base: string; labels: string[];
+  /** Its branch is in this repository, not a fork. */
+  sameRepo: boolean;
 }
 export interface ForgePullDetail extends ForgePull { base: string; headRef: string; labels: string[] }
 
@@ -33,6 +45,8 @@ export interface Forge {
   ensureLabels(want: [string, string, string][]): Promise<void>;
 
   /* issues */
+  /** Every open issue, for picking the next ones to start. */
+  allOpenIssues(): Promise<ForgeIssue[]>;
   openIssues(label: string): Promise<ForgeIssue[]>;
   issue(n: number): Promise<ForgeIssue>;
   parent(n: number): Promise<{ number: number; title: string; body: string } | null>;
@@ -49,7 +63,7 @@ export interface Forge {
   /* change requests */
   prsByHead(branch: string): Promise<ForgePull[]>;
   pr(n: number): Promise<ForgePullDetail>;
-  openPrs(): Promise<{ number: number; draft: boolean }[]>;
+  openPrs(): Promise<OpenPull[]>;
   /** Paths a change request touches, including the old path of a rename. */
   prFiles(n: number): Promise<string[]>;
   /** Every comment on a change request (conversation and code review), oldest first. */
@@ -76,6 +90,18 @@ export interface Forge {
   commitParents(sha: string): Promise<string[]>;
   /** A file's text on a ref (default: the default branch), or null when it doesn't exist. */
   fileText(path: string, ref?: string): Promise<string | null>;
+
+  /** Commit statuses, the shared record of reviews on PRs no agent wrote (outside.ts). Missing where the host has none we can use. */
+  statuses?: { read(sha: string): Promise<CommitStatus[]>; write(sha: string, context: string, state: string, description: string): Promise<void> };
+  /** The host's merge queue (agents.autoMerge.queue). Missing where the host has none we can use. */
+  queue?: {
+    /** Add a change request, pinned to this head. */
+    add(n: number, headSha: string): Promise<void>;
+    events(n: number): Promise<{ event?: string; created_at?: string }[]>;
+    runs(): Promise<{ id: number; head_branch: string; conclusion: string | null; created_at: string }[]>;
+    jobs(run: number): Promise<QueueJob[]>;
+    jobLog(job: number): Promise<string>;
+  };
 }
 
 /** Keep the CLI's reason (rate limit, auth, a 5xx) in the error: execFile's own message is only "Command failed". */

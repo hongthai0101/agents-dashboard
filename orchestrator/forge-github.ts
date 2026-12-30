@@ -2,19 +2,21 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { checkRunsFallback } from './forge-util';
-import { restPr, type RestPull } from './plan';
-import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail } from './forge';
+import type { CommitStatus } from './outside';
+import { restPr, type QueueJob, type RestPull } from './plan';
+import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail, type OpenPull } from './forge';
 
 const run$ = promisify(execFile);
 
-interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; assignees?: { login: string }[]; milestone?: { title: string } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
+interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
 type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string } };
-type Pull = RestPull & { base: { ref: string }; head: { ref: string; sha: string }; labels: { name: string }[] };
+type Pull = RestPull & { node_id: string; title: string; base: { ref: string }; head: { ref: string; sha: string; repo?: { full_name: string } | null }; labels: { name: string }[] };
 
 const toIssue = (i: GhIssue): ForgeIssue => ({
   number: i.number, title: i.title, state: i.state, body: i.body ?? '',
   labels: i.labels.map((l) => (typeof l === 'string' ? { name: l } : { name: l.name })), assignees: i.assignees ?? [], milestone: i.milestone ?? null,
   openSubIssues: i.sub_issues_summary ? i.sub_issues_summary.total - i.sub_issues_summary.completed : 0,
+  ...(i.pull_request ? { isPr: true } : {}),
 });
 const toComment = (c: RawComment): ForgeComment => ({ id: c.id, body: c.body ?? '', created_at: c.created_at, html_url: c.html_url, user: c.user });
 
@@ -48,6 +50,7 @@ export function githubForge(repo: string, checkout: string): Forge {
       for (const [name, color, description] of want) await gh(['label', 'create', name, '--repo', repo, '--color', color, '--description', description, '--force']).catch(() => undefined);
     },
 
+    allOpenIssues: async () => (await apiAll<GhIssue>('issues?state=open')).filter((i) => !i.pull_request).map(toIssue),
     openIssues: async (label) => (await api<GhIssue[]>(`issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`)).filter((i) => !i.pull_request).map(toIssue),
     issue: async (n) => toIssue(await api<GhIssue>(`issues/${n}`)),
     parent: async (n) => {
@@ -68,7 +71,7 @@ export function githubForge(repo: string, checkout: string): Forge {
 
     prsByHead: async (branch) => (await api<RestPull[]>(`pulls?head=${owner}:${encodeURIComponent(branch)}&state=all&per_page=5`)).map(restPr),
     pr: pull,
-    openPrs: async () => (await api<{ number: number; draft?: boolean }[]>('pulls?state=open&per_page=50')).map((p) => ({ number: p.number, draft: !!p.draft })),
+    openPrs: async () => (await apiAll<Pull>('pulls?state=open')).map((p): OpenPull => ({ number: p.number, draft: !!p.draft, title: p.title, body: p.body ?? '', sha: p.head.sha, branch: p.head.ref, base: p.base.ref, labels: p.labels.map((l) => l.name), sameRepo: p.head.repo?.full_name.toLowerCase() === repo.toLowerCase() })),
     prFiles: async (n) => (await apiAll<{ filename: string; previous_filename?: string }>(`pulls/${n}/files`)).flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]),
     prComments: async (n) => [...(await apiAll<RawComment>(`issues/${n}/comments`)), ...(await apiAll<RawComment>(`pulls/${n}/comments`))].map(toComment),
     prComment: async (n, body) => { await gh(['pr', 'comment', String(n), '--repo', repo, '--body', body]); },
@@ -106,6 +109,20 @@ export function githubForge(repo: string, checkout: string): Forge {
     requiredChecks: async (branch) => (await api<{ type: string; parameters?: { required_status_checks?: { context: string }[] } }[]>(`rules/branches/${branch}`)
       .then((rs) => rs.flatMap((r) => (r.type === 'required_status_checks' ? r.parameters?.required_status_checks ?? [] : []).map((c) => c.context))).catch(() => [] as string[])),
     commitParents: async (sha) => (await api<{ parents: { sha: string }[] }>(`commits/${sha}`)).parents.map((x) => x.sha),
+    statuses: {
+      read: (sha) => apiAll<CommitStatus>(`commits/${sha}/statuses`),
+      write: async (sha, context, state, description) => { await gh(['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description.slice(0, 140)}`]); },
+    },
+    queue: {
+      async add(n, headSha) {
+        const { node_id } = await api<Pull>(`pulls/${n}`);
+        await gh(['api', 'graphql', '-f', 'query=mutation($id: ID!, $sha: GitObjectID) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) { mergeQueueEntry { position } } }', '-f', `id=${node_id}`, '-f', `sha=${headSha}`]);
+      },
+      events: (n) => apiAll<{ event?: string; created_at?: string }>(`issues/${n}/timeline`),
+      runs: async () => (await api<{ workflow_runs: { id: number; head_branch: string; conclusion: string | null; created_at: string }[] }>('actions/runs?event=merge_group&per_page=50')).workflow_runs,
+      jobs: async (run) => (await api<{ jobs: QueueJob[] }>(`actions/runs/${run}/jobs?per_page=100`)).jobs,
+      jobLog: (job) => gh(['api', `repos/${repo}/actions/jobs/${job}/logs`]),
+    },
     async fileText(path, ref) {
       const b64 = await gh(['api', `repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, '--jq', '.content']).catch(() => '');
       return b64 ? Buffer.from(b64.replace(/\s/g, ''), 'base64').toString('utf8') : null;

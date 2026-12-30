@@ -10,6 +10,7 @@
  * back as emissive glow (see makeFinishMaterial) so they still bloom like before.
  */
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Stage } from '../../shared/types';
 
 export const FINISH_STAGES: Stage[] = ['backlog', 'progress', 'pr', 'merged'];
@@ -18,8 +19,8 @@ interface Finish { geo: () => THREE.BufferGeometry; flat: boolean; rough: number
 export const FINISH: Record<Stage, Finish> = {
   backlog: { geo: () => rock(1, 0.24, 7), flat: true, rough: 1, metal: 0, emit: 0.3, spin: 0.18 },
   progress: { geo: () => rock(1, 0.1, 13), flat: true, rough: 0.65, metal: 0.1, emit: 0.5, spin: 0.25 },
-  pr: { geo: () => new THREE.IcosahedronGeometry(1, 2), flat: true, rough: 0.35, metal: 0.2, emit: 0.65, spin: 0.3 },
-  merged: { geo: () => new THREE.SphereGeometry(1, 36, 26), flat: false, rough: 0.12, metal: 0.3, emit: 1.15, spin: 0 },
+  pr: { geo: () => weld(new THREE.IcosahedronGeometry(1, 2)), flat: true, rough: 0.35, metal: 0.2, emit: 0.65, spin: 0.3 },
+  merged: { geo: () => new THREE.SphereGeometry(1, 16, 10), flat: false, rough: 0.12, metal: 0.3, emit: 1.15, spin: 0 },
 };
 
 /**
@@ -36,8 +37,34 @@ function rock(r: number, rough: number, seed: number): THREE.BufferGeometry {
     const k = 1 + (h - Math.floor(h) - 0.5) * 2 * rough;
     p.setXYZ(i, v.x * k, v.y * k, v.z * k);
   }
-  g.computeVertexNormals();
-  return g;
+  return weld(g);
+}
+
+/** Share the corners faces have in common: the same shape with about a sixth of the vertices for the GPU to transform. */
+function weld(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  g.deleteAttribute('normal'); g.deleteAttribute('uv');
+  const w = mergeVertices(g, 1e-3);
+  w.computeVertexNormals();
+  return w;
+}
+
+/**
+ * The glow around a node: a flat additive disc that always faces the camera, moved to the front of the ball it stands
+ * for so it also tints the node. Looks like the sphere it replaces, with a fraction of the triangles.
+ */
+export function makeHaloMaterial(): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `
+	vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+	float haloR = instanceMatrix[0][0];
+	mvPosition.xy *= (mvPosition.z + haloR) / mvPosition.z; // nearer, but at the same place and size on screen
+	mvPosition.xy += position.xy * haloR * (mvPosition.z + haloR) / mvPosition.z;
+	mvPosition.z += haloR;
+	gl_Position = projectionMatrix * mvPosition;`);
+  };
+  m.customProgramCacheKey = () => 'halo';
+  return m;
 }
 
 /** Lit material whose per-instance colour also glows (emissive = colour × emit), so bloom still picks it up. */

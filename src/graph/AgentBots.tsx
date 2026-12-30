@@ -6,7 +6,7 @@ import type { Graph, GraphNode } from '../../shared/types';
 import { useMC } from '../store';
 import { INK2, PALETTE, WARN } from '../theme';
 import { nodeRadius } from './layout';
-import { rig } from './Scene';
+import { rig } from './rig';
 import { ROBOT, heroFor, heroKey, lookName, lookSvg } from './heroes';
 
 const reduceMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -101,12 +101,12 @@ function Bot({ id, agent, r, mode, arrive, hero, pos }: { id: string; agent: str
   const P = useMemo(() => Array.from({ length: SPARKS }, () => ({ p: new THREE.Vector3(), v: new THREE.Vector3(), life: 0 })), []);
   const v = useMemo(() => ({ dir: new THREE.Vector3(), contact: new THREE.Vector3(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), s: new THREE.Vector3(), c: new THREE.Color(), w: new THREE.Vector3() }), []);
   const { camera, size } = useThree();
-  const badge = useRef<HTMLDivElement | null>(null);
+  const badge = useRef<HTMLDivElement | null>(null), shownH = useRef(0);
   useEffect(() => {
     const layer = document.getElementById('labels'); if (!layer) return;
     const el = document.createElement('div'); el.className = 'botbadge'; el.style.opacity = '0';
     el.addEventListener('click', (e) => { e.stopPropagation(); pokeRef.current(); el.classList.remove('poked'); void el.offsetWidth; el.classList.add('poked'); });
-    layer.appendChild(el); badge.current = el;
+    layer.appendChild(el); badge.current = el; shownH.current = 0;
     return () => { el.remove(); badge.current = null; };
   }, []);
   useEffect(() => {
@@ -125,13 +125,14 @@ function Bot({ id, agent, r, mode, arrive, hero, pos }: { id: string; agent: str
     if (el) {
       const dist = camera.position.distanceTo(root.current.position);
       const pxPerUnit = size.height / (2 * dist * Math.tan((((camera as THREE.PerspectiveCamera).fov ?? 45) * Math.PI) / 360));
-      const h = Math.min(64, Math.max(22, r * pxPerUnit * 2.6));
+      const h = Math.round(Math.min(64, Math.max(22, r * pxPerUnit * 2.6)));
       v.w.copy(root.current.position).project(camera);
       const sx = (v.w.x * 0.5 + 0.5) * size.width, sy = (-v.w.y * 0.5 + 0.5) * size.height - r * pxPerUnit - h * 0.55;
       // Arrival: drop in from above the screen.
       const e = 1 - Math.pow(1 - k, 3), drop = (1 - e) * (sy + h);
       const show = v.w.z < 1 ? Math.min(1, k * 3) : 0;
-      el.style.width = `${(h * 0.92).toFixed(1)}px`; el.style.height = `${h.toFixed(1)}px`;
+      // Resizing makes the browser lay out and repaint the icon, so only when it really changed.
+      if (shownH.current !== h) { shownH.current = h; el.style.width = `${(h * 0.92).toFixed(1)}px`; el.style.height = `${h}px`; }
       el.style.opacity = String(show);
       el.style.pointerEvents = show > 0.5 ? 'auto' : 'none';
       el.style.zIndex = performance.now() - hopAt.current < 2000 ? '3' : ''; // the robot being clicked stays on top

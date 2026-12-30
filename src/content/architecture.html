@@ -41,7 +41,7 @@
     <div class="layers" style="margin-top:12px">
       <div class="layer"><h3>1 · Node identity</h3><ul><li>Every open or closed issue becomes a node</li><li>Optional <code>key.pattern</code> pulls a spec ID from the title (<code>PAY-3: …</code>); otherwise the key is <code>#number</code></li><li>Issue body is shown as the spec or description</li></ul></div>
       <div class="layer"><h3>2 · Status → colour</h3><ul><li><code>derived</code>: from the issue and its linked PR (open PR = review, merged = done), no setup needed</li><li><code>project:Status</code>: any GitHub Projects v2 single-select field, any number of columns</li><li>Each status maps to one of four stages (backlog, progress, review, done) so stats and the live feed stay generic</li></ul></div>
-      <div class="layer"><h3>3 · Group-by perspectives</h3><ul><li>Every dimension in the config becomes a perspective with its own camera angle</li><li>Sources: <code>status</code>, <code>milestone</code>, <code>assignee</code>, or any label prefix like <code>label:area</code>, <code>label:module</code>, <code>label:type</code></li><li>Setup auto-detects label prefixes and suggests dimensions</li></ul></div>
+      <div class="layer"><h3>3 · Group-by perspectives</h3><ul><li>Every dimension in the config except milestones becomes a perspective with its own camera angle</li><li>Sources: <code>status</code>, <code>milestone</code>, <code>assignee</code>, or any label prefix like <code>label:area</code>, <code>label:module</code>, <code>label:type</code></li><li>Setup auto-detects label prefixes and suggests dimensions</li></ul></div>
       <div class="layer"><h3>4 · Links between nodes</h3><ul><li><code>body-references</code>: <code>#123</code> or spec keys mentioned in an issue</li><li>GitHub sub-issues and "tracked by" relations (via GraphQL)</li><li><code>strand:&lt;dimension&gt;</code>: thin threads joining issues of the same module or area</li></ul></div>
       <div class="layer"><h3>5 · Metrics</h3><ul><li>Lines of code: PR additions, or a <code>cloc</code>/<code>tokei</code> JSON artifact from CI</li><li>Tests: JUnit XML from the PR's check run</li><li>Aging: time since the last status change, from issue timeline or Projects field history</li></ul></div>
       <div class="layer"><h3>6 · Multi-repo</h3><ul><li>One GitHub App installation per organisation; pick repos in setup</li><li>Config stored per repo, or committed as <code>.github/control-center.json</code></li><li>Later: several repos in one graph, with repo as another group-by</li></ul></div>
@@ -60,7 +60,7 @@
         <tr><td>Title</td><td>Optional ID prefix: <code>PAY-3: Routing rules engine</code>. Set the pattern once in the config.</td><td>Node key and label</td><td>Key is <code>#123</code></td></tr>
         <tr><td>Body</td><td>First paragraph is the spec or user story. Add acceptance criteria below. End with <code>Related: #141, PAY-4</code>.</td><td>Inspector spec text, plus links between nodes</td><td>“No description”, no links</td></tr>
         <tr><td>Labels</td><td><code>prefix:value</code>, one value per prefix: <code>module:payments</code>, <code>type:bug</code>, <code>priority:P0</code></td><td>Group-by perspectives, filters, node size (priority)</td><td>Grouped under “none”</td></tr>
-        <tr><td>Milestone</td><td>One per release or phase: <code>M1 · Payments core</code>, <code>v2.4</code></td><td>Milestone perspective and progress bars</td><td>“No milestone”</td></tr>
+        <tr><td>Milestone</td><td>One per release or phase: <code>M1 · Payments core</code>, <code>v2.4</code></td><td>Milestone filter and progress bars</td><td>“No milestone”</td></tr>
         <tr><td>Assignee</td><td>The first assignee is the owner. Add reviewers on the PR, not the issue.</td><td>Assignee perspective, live feed</td><td>“Unassigned”</td></tr>
         <tr><td>Status</td><td>Option A: let it be derived (assigned = in progress, open PR = review, merged = done). Option B: a GitHub Projects v2 single-select field called <code>Status</code>.</td><td>Node colour and Status perspective</td><td>Backlog</td></tr>
         <tr><td>Linked PR</td><td>Put <code>Closes #123</code> in the PR description, or link it from the issue's Development panel.</td><td>PR link (opens on GitHub), lines of code, review state, checks</td><td>No PR data</td></tr>
@@ -89,7 +89,7 @@ gh label create "priority:P2" --color C9D3E6</pre>
         <h3>Example issue</h3>
         <div class="gh-issue">
           <div class="gh-t"><b>PAY-3: Routing rules engine</b> <span class="mono pr-dim">#103</span></div>
-          <div class="gh-meta"><span class="gh-lb">module:payments</span><span class="gh-lb">type:feature</span><span class="gh-lb">priority:P0</span><span class="gh-ms">M1 · Payments core</span><span class="gh-as">@khoa</span></div>
+          <div class="gh-meta"><span class="gh-lb">module:payments</span><span class="gh-lb">type:feature</span><span class="gh-lb">priority:P0</span><span class="gh-ms">M1 · Payments core</span><span class="gh-as">@sam</span></div>
 <pre class="codeblk">Route by amount, currency, BIN/issuer, country,
 product, campaign, MID load and rolling approval
 rate. Weighted load balancing. Rules ordered
@@ -131,7 +131,7 @@ body:
       <div class="layer">
         <h3>Pull request convention</h3>
         <ul>
-          <li>Branch: <code>&lt;assignee&gt;/&lt;key&gt;-short-name</code>, e.g. <code>khoa/pay-3-routing-rules</code></li>
+          <li>Branch: <code>&lt;assignee&gt;/&lt;key&gt;-short-name</code>, e.g. <code>sam/pay-3-routing-rules</code></li>
           <li>PR description starts with <code>Closes #103</code> so GitHub links it and closes the issue on merge</li>
           <li>One PR per issue where possible. If a PR covers several issues, list each <code>Closes</code> line</li>
           <li>CI uploads <code>junit.xml</code> and <code>cloc.json</code> as artifacts named exactly that</li>
@@ -155,7 +155,7 @@ body:
       <div class="layer"><h3>Side-panel charts</h3><ul><li>Apache ECharts: dark themes, sparklines, gauges, aging heatmaps, good performance</li><li>Alternative: visx (D3 primitives in React) for fully bespoke charts</li><li>Recharts if you want the simplest option</li></ul></div>
       <div class="layer"><h3>GitHub data</h3><ul><li>GitHub GraphQL API via Octokit: issues, linked PRs, labels, timelines in one query</li><li>Status from a GitHub Projects v2 field, or derived from issue + PR state (set per repo in the config)</li><li>Webhooks (issues, pull_request, check_run) push live changes over SSE</li></ul></div>
       <div class="layer"><h3>Code and test stats</h3><ul><li>Lines of code: <code>cloc</code> or <code>tokei</code> in CI, posted as a JSON artifact per merge</li><li>Test cases: JUnit XML from CI, or the Codecov API for coverage</li><li>Aging: computed from issue <code>createdAt</code> and status-change timeline events</li></ul></div>
-      <div class="layer"><h3>Backend (thin)</h3><ul><li>Small Node service (Hono) in <code>server/</code>: reads GitHub GraphQL with a server-side token</li><li>Caches each repo for 60 s to stay well inside API rate limits</li><li>Next: GitHub App auth and a webhook receiver for instant updates</li></ul></div>
+      <div class="layer"><h3>Backend (thin)</h3><ul><li>Small Node service (Hono) in <code>server/</code>: reads GitHub GraphQL with a server-side token</li><li>Reads a large backlog a few pages at a time, then only what changed, and shares each answer for 60 s, to stay well inside API rate limits</li><li>Next: GitHub App auth and a webhook receiver for instant updates</li></ul></div>
       <div class="layer"><h3>Spec-style conventions (optional)</h3><ul><li>One issue per requirement ID (PAY-1, SUB-3…), title prefixed with the ID</li><li>Labels: <code>module:payments</code>, <code>priority:P0</code>; milestones M1 to M4</li><li>"Related: PAY-4" in the body becomes a graph edge</li></ul></div>
     </div>
   </section>

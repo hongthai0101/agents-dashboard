@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc -b",
+    "check:private": "node scripts/check-private.mjs",
     "test": "vitest run",
     "orchestrator": "tsx orchestrator/index.ts",
     "test:watch": "vitest",
@@ -20,6 +21,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-secrets-manager": "^3.1179.0",
     "@hono/node-server": "^2.1.11",
     "@react-three/drei": "^10.7.9",

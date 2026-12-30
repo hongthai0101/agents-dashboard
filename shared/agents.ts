@@ -14,6 +14,7 @@
  *   mc:effort:<level>               this issue's agents use that effort level instead of the repo's "effort"
  */
 import type { RawIssue } from './types';
+import { mergeUsage, type UsageSummary } from './usage';
 
 /** How agents and comments refer to the person who owns the backlog when no ownerName is configured. */
 export const DEFAULT_OWNER_NAME = 'the maintainer';
@@ -58,6 +59,8 @@ export function runSettingLabels(o: { model?: unknown; effort?: unknown }): stri
 export const STATUS_LABEL = 'mc:orchestrator';
 /** The one PR, across all hosts, whose agent may fix it now (the repair queue's lock). */
 export const REPAIR_LABEL = 'mc:repairing';
+/** On an issue: the maintainer paused it. A run on it ends when its agent stops, freeing its slot; its branch and PR stay. */
+export const PAUSED_LABEL = 'mc:paused';
 /** The backlog groomer's next-to-start picks: `next:1` … `next:5`. */
 export const NEXT_LABEL_PREFIX = 'next:';
 
@@ -96,8 +99,14 @@ export interface AgentsConfig {
   dispatch: boolean;
   /** Agents each orchestrator host runs at once (a host can override it with --max-parallel). */
   maxParallel?: number;
+  /** Agent slots per host name (as in its heartbeat), overriding maxParallel and the host's --max-parallel; 0 starts nothing there. Read every check, so no restart is needed. */
+  hostMaxParallel?: Record<string, number>;
   /** Most runs at once on one host, waiting ones included: each keeps a worktree, and the start command has a limit (a typical start script allows 9). */
   maxWorktrees?: number;
+  /** Failing PRs fixed at once across all hosts (the repair queue's lanes). Never two on the same files. Default 1. */
+  repairLanes?: number;
+  /** Minutes a PR may hold a repair lane while its agent isn't fixing (in review, waiting) before it gives the lane back. Default: no limit. */
+  repairMaxMinutes?: number;
   /** Claude Code effort for every author, reviewer and scribe run: low, medium, high, xhigh or max. Default high. */
   effort?: string;
   /** Claude model for every author, reviewer and scribe run, such as claude-opus-5-5. Default: Claude Code's own default. */
@@ -110,18 +119,50 @@ export interface AgentsConfig {
   maxFixRounds?: number;
   /** Minutes without agent output before an agent counts as stalled. */
   stallMinutes?: number;
+  /** Minutes without agent output before its session is stopped as hung, so its PR moves on (default 60, 0 = never). */
+  hungMinutes?: number;
   reviewers?: Partial<Record<ReviewKind, ReviewerConfig>>;
+  /** false: all three reviewers run on every new commit again. Default: only the reviewers a commit needs (reviewsToRun). */
+  fewerReviews?: boolean;
+  /** false: review only the PRs this orchestrator's own agents opened. Default: every open PR gets the three reviewers and the `mission-control/reviews` status. */
+  reviewEveryPr?: boolean;
+  /** PRs from elsewhere that one host reviews at once (default 2, at most 4). */
+  reviewParallel?: number;
   /** Loop railguards: Claude runs per issue before it stops for the maintainer (default 30), review rounds per head commit (2), runs per host per hour (60). */
   budget?: { maxRunsPerIssue?: number; maxReviewsPerCommit?: number; maxRunsPerHour?: number };
   /** Where the maintainer's decisions are recorded; the orchestrator gives it to every agent and appends new ones by PR. */
   decisionsFile?: string;
+  /** Record the maintainer's comments as new rows in `decisionsFile` through a "Record decisions" PR (default true). When false, agents still read the comments and the file, but nothing is appended. */
+  recordDecisions?: boolean;
+  /**
+   * When the maintainer hasn't answered an agent-question after `minutes`, the agent goes ahead with its own recommendation
+   *. Never for a question or issue that matches `protect` (case-insensitive words or phrases) or carries a
+   * label in `protectLabels`: those still wait. Off when unset.
+   */
+  autoProceed?: { minutes: number; protect?: string[]; /** Added to the list (`protect` replaces it). */ protectAlso?: string[]; protectLabels?: string[] };
+  /**
+   * The code-graph trial: when true, every other issue's runs go without the code graph
+   * (`graphTrialEnv`=off, by default MC_CODE_GRAPH=off), so Mission Control can compare tokens with and without it. Off by default.
+   */
+  graphTrial?: boolean;
+  graphTrialEnv?: string;
+  /** More globs whose files are screens, for the UI reviewer (built in: UI file types and folders such as web/ and ui/). */
+  uiPaths?: string[];
+  /** Port variables written to `.worktree.env` for reviews of PRs no agent here wrote: name → base port (the slot adds 100 each). */
+  reviewPorts?: Record<string, number>;
   /**
    * The orchestrator fixes on its own: a red default branch (a fixer agent opens a PR), and checks that fail on a PR
    * but pass on the default branch (one re-run, then an issue to stabilize a check that keeps flaking). Both default on.
    */
-  autopilot?: { mainFix?: boolean; flaky?: boolean; mainGraceMinutes?: number };
+  autopilot?: { mainFix?: boolean; flaky?: boolean; mainGraceMinutes?: number; /** Re-run a red default branch's failed required jobs once before it counts as red (default on). */ mainRerun?: boolean };
+  /**
+   * When a host has idle agent slots and nothing ready in its queue, queue the best ready issues on its own (the same
+   * ones the repo's next.sh offers: unclaimed, unassigned, no open blockers or sub-issues). `excludeLabels` keeps issues
+   * out (for example a paused module); `milestones` limits it to milestones whose title starts with one of these. Off by default.
+   */
+  autoDispatch?: { enabled?: boolean; excludeLabels?: string[]; milestones?: string[] };
   /** Merge PRs that meet every safeguard without the maintainer, except those touching protected paths. Off by default. */
-  autoMerge?: { enabled?: boolean; protect?: string[] };
+  autoMerge?: { enabled?: boolean; protect?: string[]; allow?: string[]; /** Add ready PRs to GitHub's merge queue instead of merging them. */ queue?: boolean };
 }
 export interface ReviewerConfig {
   /** Files the reviewer reads as the source of truth (globs allowed). */
@@ -179,6 +220,8 @@ export interface OrchestratorStatus {
   restartable?: boolean;
   /** The maintainer put this host's starts on hold: queued issues wait. */
   startsOnHold?: boolean;
+  /** Tokens and cost of this host's (or, merged, every host's) finished Claude runs, per day and per issue key. */
+  usage?: UsageSummary;
   /** Set by mergeStatuses when several hosts share the pool (a laptop and a cloud VM, say). */
   hosts?: { host: string; at: string; online: boolean; agents: number; maxParallel: number; issue?: number; restartable?: boolean }[];
 }
@@ -209,11 +252,13 @@ export function mergeStatuses(list: OrchestratorStatus[], now = Date.now()): Orc
   const agents = sorted.flatMap((s) => s.agents.map((a) => ({ ...a, host: s.host })));
   const running = new Set(agents.map((a) => a.issue));
   const queue = [...new Map(sorted.flatMap((s) => s.queue).filter((q) => !running.has(q.issue)).map((q) => [q.issue, q])).values()];
+  const usage = mergeUsage(sorted.map((s) => s.usage));
   const log = sorted.flatMap((s) => s.log.map((l) => ({ ...l, host: s.host }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 25);
   return {
     host: (live.length ? live : sorted).map((s) => s.host).join(' + '), at: sorted[0].at,
     intervalSeconds: Math.max(...(live.length ? live : sorted).map((s) => s.intervalSeconds)),
     maxParallel: live.reduce((n, s) => n + s.maxParallel, 0), agents, queue, log, hosts,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -235,6 +280,7 @@ export function agentThread(cs: ThreadComment[]): { question: ThreadEntry | null
     if (body.startsWith('agent-question:')) { question = e('question', body.slice(15)); entries.push(question); }
     else if (body.startsWith('agent-log:')) entries.push(e('log', body.slice(10)));
     else if (body.startsWith('agent-reply:')) entries.push(e('reply', body.slice(12)));
+    else if (body.startsWith('agent-proceed:')) { entries.push(e('orchestrator', body.slice(14))); question = null; } // the standing rule answered it
     else if (marked) entries.push(e('orchestrator', body));
     else if (OTHER_AGENT.test(body) || c.user?.type === 'Bot') continue;
     else { entries.push(e('owner', body)); question = null; } // the maintainer's own comment answers the open question
