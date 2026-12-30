@@ -70,8 +70,6 @@ Add an `agents` block to the repo's `.github/control-center.json`:
 
 **Per issue.** An issue can use its own model and effort level with the labels `mc:model:<id>` (for example `mc:model:claude-sonnet-5-5`) and `mc:effort:<level>`. Send to Claude has a Model and an Effort picker that add them. They beat the repo's `model` and `effort`, and the model or effort set in `claudeArgs`, for that issue's author runs and its reviewers. A reviewer's own `claudeArgs` still wins for that reviewer. The orchestrator reads them when the agent starts, so changing a label later doesn't affect a running agent.
 
-**Per issue.** An issue can use its own model and effort level with the labels `mc:model:<id>` (for example `mc:model:claude-sonnet-5-5`) and `mc:effort:<level>`. Send to Claude has a Model and an Effort picker that add them. They beat the repo's `model` and `effort`, and the model or effort set in `claudeArgs`, for that issue's author runs and its reviewers. A reviewer's own `claudeArgs` still wins for that reviewer. The orchestrator reads them when the agent starts, so changing a label later doesn't affect a running agent.
-
 The Mission Control server's token also needs **Issues: read and write** (fine-grained PAT) so Send to Claude can add the label and comment.
 
 ## 2. Run the orchestrator on your agent host
