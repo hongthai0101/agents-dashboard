@@ -1813,15 +1813,20 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
 // it stops the older one on start, and an orchestrator that finds another's pid in the file exits.
 const PID_FILE = join(HOME, 'orchestrator.pid');
 const ownerPid = () => { try { return Number(readFileSync(PID_FILE, 'utf8').trim()) || null; } catch { return null; } };
+/** Whether a pid is a running orchestrator. alive() is for Claude runs and says no to it where /proc shows what a process is. */
+const orchestrating = (pid: number) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('orchestrator'); } catch { return !existsSync('/proc/self'); }
+};
 async function takeOver() {
   mkdirSync(HOME, { recursive: true });
   const old = ownerPid();
-  if (old && old !== process.pid && alive(old)) {
+  if (old && old !== process.pid && orchestrating(old)) {
     if (ONCE) { console.error(`An orchestrator (pid ${old}) is already running on this state; --once would race it.`); process.exit(1); }
     console.warn(`Stopping the older orchestrator (pid ${old}) on this state.`);
     try { process.kill(old, 'SIGTERM'); } catch { /* already gone */ }
-    for (let i = 0; i < 20 && alive(old); i++) await new Promise((r) => setTimeout(r, 500));
-    if (alive(old)) try { process.kill(old, 'SIGKILL'); } catch { /* already gone */ }
+    for (let i = 0; i < 20 && orchestrating(old); i++) await new Promise((r) => setTimeout(r, 500));
+    if (orchestrating(old)) try { process.kill(old, 'SIGKILL'); } catch { /* already gone */ }
   }
   writeFileSync(PID_FILE, String(process.pid));
 }

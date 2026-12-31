@@ -4,14 +4,18 @@ This is a development life cycle for teams whose code is mostly written by Claud
 settle what only they can settle. Agents build, review, fix and merge. It works for one person with a laptop or for
 several teams with a rack of servers: the process is the same, and everything that differs is configuration.
 
-**To adopt it,** paste this into Claude Code on your own machine, with your project's folder filled in:
+**To adopt it,** paste this into Claude Code on your own machine, with your project's folder and a number of agents filled in:
 
 ```
-Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder>, then be my Cockpit.
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder> with <number> agents on this machine, then be my Cockpit.
 ```
 
-Use the same prompt every time you come back: once a project is set up, it goes straight to the Cockpit. To type less, install it as
-a skill with `/plugin install cockpit --marketplace pestack26-dev/agents-dashboard`, then use `/cockpit:start`.
+Start with 2 agents: each needs memory, and they share your Claude plan's limits. Leave out "with … on this machine" to run none here.
+
+Use the same prompt every time you come back, and on each teammate's machine. Once a project is set up, it only makes sure that this
+machine runs that many agents, then goes to the Cockpit. To type less, install it as a skill with
+`/plugin install cockpit --marketplace pestack26-dev/agents-dashboard`, then use `/cockpit:start 2 agents`.
+
 **Claude: your steps are in [Set it up](#set-it-up-steps-for-claude).** The rest of this page explains the process to people.
 
 > **Status: new.** Every part described here is built ([list](#what-is-built)), and tested mostly against stand-ins for
@@ -30,10 +34,9 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
 2. **Look at the project.** Its folder needs a GitHub remote, and `gh auth status` must show an account that can write to it. If
    either is missing, say what to do and stop.
 3. **Is it set up already?** It is if the default branch has `.github/control-center.json` with `agents.dispatch: true` and an open
-   issue has the label `mc:orchestrator`. Then skip to step 9.
+   issue has the label `mc:orchestrator`. Then do step 6 if the owner asked for agents on this machine, and skip to step 9.
 4. **Ask everything at once,** with your recommendation for each:
-   - Where do agents run: this machine, or another one? (Start with this one.)
-   - How many at once? (2.)
+   - Where do agents run, and how many at once? (This machine, 2.) Don't ask if the prompt says it.
    - May the Cockpit settle routine questions itself? (Yes. Scope, protected topics and access always wait for the owner.)
    - Any topics to add to the protected ones? (Save this answer and the one above as [docs/COCKPIT.md](docs/COCKPIT.md) says.)
    - Which documents hold the product spec, the design and the engineering rules?
@@ -47,8 +50,10 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
      design skills the team uses, if any, for `reviewers.ui.skills`. They must be installed on every host first.
 
    Show the owner the diff, then open a pull request. It must be merged before agents can start.
-6. **Prepare the agent host and start the orchestrator:** [AGENT.md, steps 5 and 6](AGENT.md#5-prepare-the-agent-host). If the host
-   is another machine, give the owner the commands to run there. Check that its heartbeat says online.
+6. **Prepare the agent host and start the orchestrator** with the number of agents the owner chose:
+   [AGENT.md, steps 5 and 6](AGENT.md#5-prepare-the-agent-host). Asking for agents on this machine is the owner's yes to starting it
+   here. If the host is another machine, give the owner the commands to run there. Check that its heartbeat says online, with the
+   right number of agents.
 7. **Offer the dashboard,** which shows all of this on one screen: [AGENT.md, steps 2 and 3](AGENT.md#2-github-token-for-the-web-app-the-user-does-this).
    It is optional: agents and the Cockpit work without it.
 8. **Mention Slack,** once: it is optional, and [docs/SLACK.md](docs/SLACK.md) sets it up. Don't push it.

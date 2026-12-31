@@ -1,15 +1,16 @@
 # Mission Control
 
-**Adopt AI-DLC in your project.** Paste this into Claude Code, with your project's folder filled in:
+**Adopt AI-DLC in your project.** Paste this into Claude Code, with your project's folder and a number of agents filled in (2 is a good start):
 
 ```
-Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder>, then be my Cockpit.
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder> with <number> agents on this machine, then be my Cockpit.
 ```
 
-Claude sets up the agents, then helps you design features and hand them over. Use the same prompt whenever you come back.
+Claude sets up the project, starts the agents on your machine, then helps you design features and hand them over. Use the same
+prompt whenever you come back, and on each teammate's machine. To run no agents on a machine, leave out "with … on this machine".
 [What is AI-DLC?](AI-DLC.md)
 
-Or install it as a skill, then type `/cockpit:start` in your project, and `/cockpit:digest` for a summary of the last day:
+Or install it as a skill, then type `/cockpit:start 2 agents` in your project, and `/cockpit:digest` for a summary of the last day:
 
 ```
 /plugin install cockpit --marketplace pestack26-dev/agents-dashboard
