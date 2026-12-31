@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import { useMC } from '../store';
 import { AgentSection } from './Agents';
+import { IssueUsage } from './Usage';
 import { INK, INK2, PRIO_COLORS, colorOf, fmt } from '../theme';
 
 const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60_000); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.round(m / 60) + 'h'; };
@@ -33,6 +35,24 @@ export function Inspector() {
     if (Math.abs(pane.scrollTop - top) > 4) pane.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' });
   }, [shown]);
   return <div ref={box} key={shown ?? '-'} className={`insp ${phase}`}><InspectorBody id={shown} /></div>;
+}
+
+/** Texts read in this session, shown at once when an issue is opened again (and then checked). */
+const texts = new Map<string, string>();
+
+/** The issue's description. The issue list comes without them, so it is read when the issue is opened. */
+function IssueText({ repo, issue, text }: { repo: string; issue: number; text: string | null }) {
+  const key = `${repo}#${issue}`;
+  const [t, setT] = useState(text ?? texts.get(key) ?? null);
+  const [failed, setFailed] = useState('');
+  useEffect(() => {
+    if (text !== null) { setT(text); return; }
+    let on = true;
+    api.text(repo, issue).then((r) => { texts.set(key, r.text); if (on) setT(r.text); }).catch((e: Error) => { if (on) setFailed(e.message); });
+    return () => { on = false; };
+  }, [repo, issue, text, key]);
+  if (t === null) return <div className="spec note" aria-busy={!failed}>{failed ? `Couldn't read the description: ${failed}` : 'Loading the description…'}</div>;
+  return <div className="spec">{t}</div>;
 }
 
 function InspectorBody({ id }: { id: string | null }) {
@@ -105,7 +125,7 @@ function InspectorBody({ id }: { id: string | null }) {
           {n.milestone && <span className="pill" style={{ color: INK2 }}>{n.milestone.split(' ·')[0]}</span>}
         </div>
         <h2>{n.title}</h2>
-        <div className="spec">{n.text}</div>
+        <IssueText key={n.issue} repo={g.config.repo} issue={n.issue} text={n.text} />
         <div className="minis">
           <div className="mini"><b>{n.loc ? fmt(n.loc) : '—'}</b><i>Lines of code</i></div>
           <div className="mini"><b className={n.fail ? 'down' : ''}>{n.tests ? `${n.tests - n.fail}/${n.tests}` : '—'}</b><i>Tests passing</i></div>
@@ -127,6 +147,7 @@ function InspectorBody({ id }: { id: string | null }) {
           </section>
         )}
         <AgentSection n={n} />
+        <IssueUsage n={n} />
         <div className="ghbtn">
           {n.pr && prUrl ? <a className="btn primary" href={prUrl} target="_blank" rel="noreferrer">View {gitlab ? `MR !${n.pr}` : `PR #${n.pr}`} on {host} ↗</a> : null}
           {ghBase ? <a className="btn" href={n.url ?? `${ghBase}${gitlab ? '/-' : ''}/issues/${n.issue}`} target="_blank" rel="noreferrer">Open issue on {host} ↗</a>

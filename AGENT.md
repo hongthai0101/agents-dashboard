@@ -1,11 +1,12 @@
 # AGENT.md: set up Mission Control for a user
 
-You are an AI coding agent. The user wants Mission Control running on their GitHub repository, and probably wants to
+You are an AI coding agent. The user wants Mission Control running on their GitHub or GitLab repository, and probably wants to
 hand backlog issues to Claude Code agents. Follow these steps in order. Do the work yourself where you can; stop and
 ask the user only where a step says so.
 
 **GitLab project?** The steps are the same with `glab` in place of `gh` and `gitlab:group/project` in place of
-`owner/name`; read [docs/GITLAB.md](docs/GITLAB.md) for the settings and what differs.
+`owner/name`. Read [docs/GITLAB.md](docs/GITLAB.md) first: it has the settings, what differs, and
+[the `glab` form of each command below](docs/GITLAB.md#commands-for-claude).
 
 **Only here to talk to an orchestrator that is already running?** (For example: "read this AGENT.md and help me chat
 with the orchestrator for my web-desktop repo".) Skip the setup and go straight to
@@ -20,7 +21,47 @@ with the orchestrator for my web-desktop repo".) Skip the setup and go straight 
   settings, labels or branch rules, pushing commits to the user's repository, deploying, or creating cloud
   resources. Say exactly what you will do and wait for a yes.
 - **Verify every step** with the check given, and report what you did, what you checked, and what is left.
+- **Private information stays out of this repository.** It is public. See the next section before you change, commit
+  or push anything here.
 - Read [README.md](README.md) for the overview and [docs/AGENTS.md](docs/AGENTS.md) for every agent setting.
+
+## Private information: this repository is public
+
+Everything pushed here can be read by anyone, for good: code, tests, fixtures, screenshots, docs, branch names, commit
+messages, pull request titles, texts and comments. Deleting it later does not take it back.
+
+**Never put here anything that belongs to one user's project:**
+
+- names of private companies, products, repositories, customers or people, and their email addresses;
+- host names, URLs, IP addresses, cloud account numbers, resource names and runner labels;
+- issue or pull request numbers, titles, texts, decisions or data copied from a private repository;
+- links to Claude Code sessions or Claude projects, including the ones Claude Code adds to commits and pull requests by default;
+- tokens and passwords, of course.
+
+**Customization is configuration, never code.** When a project needs something different:
+
+1. Every project's config **inherits from the public template**, [configs/template.json](configs/template.json), and says
+   only what differs from it ([docs/CONFIG.md](docs/CONFIG.md)).
+2. What differs goes in that project's **own repository** (`.github/control-center.json`) or in a **private config** here,
+   `configs/OWNER__NAME.json`. Git ignores everything in `configs/` except the template. Never force-add a file there,
+   never weaken that rule in `.gitignore`, and never commit a private config under another name or path. A deployment gets
+   private configs from `MC_CONFIGS` or its secret store.
+3. When no setting covers it, add a **general** setting: a neutral name, a default in the template or the code that suits
+   any repository, and a line in the docs. Then set the project's value in its private config. No `if` on a repository's
+   name, and no project's value as the default.
+4. Examples, tests and fixtures use made-up projects (`acme/shop`, the Northwind demo), made-up people and `example.com`.
+
+**Before every commit and push**, and before you open or edit a pull request:
+
+```bash
+git status --short && git diff --cached      # read what is going out
+npm run check:private                        # looks for the words in configs/private-terms.txt (private, git-ignored)
+```
+
+Create `configs/private-terms.txt` first if it is missing: one word per line, the names from the list above; ask the user for
+them. Read the commit message, branch name and pull request text with the same eyes. When you bring over changes from a private
+copy, copy the files into a new commit here: never push, merge or cherry-pick its commits, because their history and
+messages come along. If something private did get out, stop, tell the user at once, and treat any secret in it as leaked.
 
 ## 0. Gather what you need
 
@@ -58,7 +99,7 @@ Personal access tokens → Fine-grained tokens:
 
 - Resource owner: the organisation or user that owns the repository. Repository access: only the repositories
   they will connect.
-- Repository permissions: **Issues: Read and write**, **Pull requests: Read-only**, **Metadata: Read-only**.
+- Repository permissions: **Issues: Read and write**, **Pull requests: Read-only**, **Actions: Read-only**, **Metadata: Read-only**. An orchestrator host's own token also needs **Commit statuses: Read and write** (docs/AGENTS.md, Reviews on every PR).
 - If they use a GitHub Projects board for status: organisation permission **Projects: Read-only**.
 - If the organisation requires approval for fine-grained tokens, an organisation owner must approve it.
 
@@ -92,8 +133,10 @@ Then create a config for the repository:
 1. Get a suggested config: `curl -s localhost:8787/api/detect/OWNER/NAME` (or the **Connect repo → Detect** button).
 2. Adjust it with the user ([docs/CONFIG.md](docs/CONFIG.md)): statuses, the module label prefix as `primary`,
    priorities, milestones.
-3. With the user's OK, commit it to their repository as `.github/control-center.json`. (Or keep it local in this
-   app as `configs/OWNER__NAME.json`.)
+   It inherits from [configs/template.json](configs/template.json): keep only what differs.
+3. With the user's OK, commit it to their repository as `.github/control-center.json`. Or keep it private in this
+   app as `configs/OWNER__NAME.json`, which git ignores: never commit it here (see
+   [Private information](#private-information-this-repository-is-public)).
 
 If the dashboard is all they want, you're done: report and stop here (deployment is step 7).
 
@@ -148,8 +191,34 @@ On the machine where agents will run:
 ## 6. Start the orchestrator
 
 ```bash
-npm run orchestrator -- --repo OWNER/NAME --checkout <checkout>
+npm run orchestrator -- --repo OWNER/NAME --checkout <checkout> --max-parallel 2
 ```
+
+`--max-parallel` is how many agents this machine runs at once. Leave it out to use the repository's `maxParallel`.
+
+**When the user asks for a number of agents on this machine,** look before you start:
+
+1. **Is one running here already?** Its process id is in `~/.mission-control/OWNER__NAME/orchestrator.pid`, and its heartbeat has this
+   machine's name (`hostname` without `.local`) and its `maxParallel`. If it runs with the right number, leave it alone. If the number
+   differs, start it again the way it was started, with the new number: the new one stops the old one, and running agents carry on.
+   If a launchd or systemd service runs it, change the number there, or the service starts the old one again.
+2. **Does the config set this machine's number?** `agents.hosts.<name>.maxParallel` and `agents.hostMaxParallel` win over the flag. If
+   one of them names this machine with another number, tell the user: it has to change there, by a pull request.
+3. **More than 9?** Each agent keeps a worktree until its PR merges, and 9 is the default limit: raise `agents.maxWorktrees` and the
+   start script's `MC_MAX_WORKTREES` too. Say what each agent costs in memory and in the Claude plan's limits.
+4. **Do other people run hosts for this repository?** All hosts share one queue, so this machine would also build their issues, on this
+   user's Claude plan. Unless `agents.issueScope` is set, ask whether to add `--issues mine`, which takes only issues this user opened
+   or that carry `mc:owner:<their login>`.
+
+**Start it so that it outlives this chat.** With tmux (`mc` is any name that is free):
+
+```bash
+tmux new-session -d -s mc -c ~/agents-dashboard "npm run orchestrator -- --repo OWNER/NAME --checkout <checkout> --max-parallel 2"
+```
+
+Without tmux, give the user the command to run in a terminal window of their own, and say that closing it stops the orchestrator.
+Don't start it as a background task of your session: it would end with the session. A sleeping laptop pauses it: on a Mac, put
+`caffeinate -i` in front of `npm` to keep it awake while it is plugged in and open. To stop it: `tmux kill-session -t mc`.
 
 Check: within a minute the repository gets an issue labelled `mc:orchestrator` (the heartbeat), and Mission Control's
 Orchestrator card says **online**. Keep it running with tmux, a launchd agent (macOS) or a systemd service (Linux);
@@ -218,7 +287,7 @@ passed, the PR waits for a merge). For more on one issue, read it: `gh issue vie
 | Prioritize: start this next | `gh issue edit N -R OWNER/NAME --add-label next:1` (`next:1` … `next:5`, lowest starts first, ahead of other queued issues; it also gets its PR fixed sooner). If the label doesn't exist yet, ask before `gh label create next:1 -R OWNER/NAME --force`. Queue the issue too if it isn't. To move others down, change their `next:` labels. |
 | Deprioritize | Remove its `next:N` label. To take it out of the queue entirely, remove `mc:queued`. |
 | Use another model or effort for one issue ("run #12 on Sonnet", "max effort for #12") | Before its agent starts: `gh issue edit 12 -R OWNER/NAME --add-label mc:model:claude-sonnet-5-5` and/or `--add-label mc:effort:max` (`low`, `medium`, `high`, `xhigh`, `max`). Remove any older `mc:model:` / `mc:effort:` label first. It applies to that issue's author and reviewers. A running agent keeps what it started with. |
-| Stop work on one issue | If it is only queued, remove `mc:queued`. If an agent has it, comment on the issue asking the agent to stop; it reads that on its next turn. |
+| Pause one issue | Add `mc:paused`: its run ends once its agent stops, freeing the slot; branch and PR stay. To resume, remove the label and send it again. |
 | Stop or resume all new starts | Comment `hold` (or `resume`) on each host's heartbeat issue. Work already under way carries on. The host replies there. |
 | Restart a host (update it to the latest orchestrator) | Comment `restart` on that host's heartbeat issue. It only works when `restartable` is true in its status (a supervisor starts it again); otherwise tell the user to restart it in its terminal. |
 | Keep a PR from being merged automatically | Add `mc:hold` to the PR |
@@ -232,6 +301,8 @@ branch (see [docs/AGENTS.md](docs/AGENTS.md)): propose the change as a PR and as
 | Symptom | Fix |
 |---|---|
 | "Repository not found, or the token cannot see it" | Token's resource owner, selected repositories, permissions, or pending approval (step 2) |
+| "GitHub is limiting this server's requests" | It waits as long as GitHub asked and then goes on by itself; the last loaded issues stay on screen. If it comes back often, another program is using the same token: give Mission Control its own |
+| "Loading issues N of M" for a while | Normal the first time on a repository with thousands of issues. On a host that scales to zero, set `MC_CACHE_BUCKET` so it happens only once |
 | No **Send to Claude** button | `agents.dispatch` is not `true` on the default branch's `.github/control-center.json` |
 | Send to Claude fails with 403 | Token lacks **Issues: Read and write** |
 | Orchestrator card says "not started" | Orchestrator not running, or `gh` not signed in on the host |

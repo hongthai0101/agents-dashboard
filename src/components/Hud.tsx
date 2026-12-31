@@ -1,7 +1,10 @@
-import { rig } from '../graph/Scene';
+import { rig } from '../graph/rig';
+import { perspectives } from '../graph/layout';
 import { useMC } from '../store';
 import { CRIT, WARN, colorOf } from '../theme';
 import { BlockedIndicator } from './Finder';
+import { useMemo } from 'react';
+import { doneMilestones } from '../../shared/fold';
 
 export function Hud() {
   const g = useMC((s) => s.graph);
@@ -9,13 +12,16 @@ export function Hud() {
   const groupBy = useMC((s) => s.groupBy);
   const panes = useMC((s) => s.panes);
   const toggle = useMC((s) => s.togglePane);
-  const idx = g ? g.groups.findIndex((x) => x.id === groupBy) : -1;
+  const views = g ? perspectives(g) : [];
+  const idx = views.findIndex((x) => x.id === groupBy);
+  const showDone = useMC((s) => s.showDone);
+  const trophies = useMemo(() => (g ? doneMilestones(g).size : 0), [g]);
   return (
     <div className="hud">
       <div id="labels" className="labels" aria-hidden="true" />
       {g && <div className="ticker" aria-live="polite"><b>LIVE</b><span>{feed[0]?.msg ?? 'Waiting for activity'}</span></div>}
       <BlockedIndicator />
-      {g && <div className="persp mono">{g.config.repo} · perspective {idx + 1}/{g.groups.length} · {g.groups[idx]?.label}</div>}
+      {g && <div className="persp mono">{g.config.repo} · perspective {idx + 1}/{views.length} · {views[idx]?.label}</div>}
       <button className="pane-t left" aria-expanded={panes.left} onClick={() => toggle('left')} title={(panes.left ? 'Collapse' : 'Expand') + ' stats ( [ )'}>
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg><span>Stats</span></button>
       <button className="pane-t right" aria-expanded={panes.right} onClick={() => toggle('right')} title={(panes.right ? 'Collapse' : 'Expand') + ' inspector ( ] )'}>
@@ -26,6 +32,7 @@ export function Hud() {
           <span><i className="sw" style={{ border: `1.5px solid ${CRIT}`, background: 'none' }} />Failing tests</span>
           <span><i className="sw" style={{ background: WARN, width: 6, height: 6 }} />Open 45d+</span>
           <span title="Backlog issues are raw rock; they get smoother as work moves on, and polished once merged">Rough → smooth: closer to done</span>
+          {trophies > 0 && !showDone && <span title="A finished milestone, folded into one trophy. Click it to see its issues."><i className="sw" style={{ background: '#FFC94A' }} />Trophy: finished milestone</span>}
         </div>
       )}
       {g?.config.agents?.dispatch && <LookSwitch />}

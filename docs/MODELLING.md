@@ -8,7 +8,7 @@ Mission Control reads plain GitHub data, so there is nothing to install in the r
 | Title | Optional ID prefix: `PAY-3: Routing rules engine`. Set `key.pattern` once in the config. | Node key and label | Key is `#123` |
 | Body | First paragraph is the spec or user story. Add acceptance criteria below. End with `Related: #141, PAY-4`. | Inspector text, plus links between nodes | "No description", no links |
 | Labels | `prefix:value`, one value per prefix: `module:payments`, `type:bug`, `priority:P0` | Group-by perspectives, filters, node size (priority) | Grouped under "none" |
-| Milestone | One per release or phase: `M1 · Payments core`, `v2.4` | Milestone perspective and progress bars | "No milestone" |
+| Milestone | One per release or phase: `M1 · Payments core`, `v2.4` | Milestone filter and progress bars | "No milestone" |
 | Assignee | The first assignee is the owner. Put reviewers on the PR, not the issue. | Assignee perspective, live feed | "Unassigned" |
 | Status | Either let it be derived (assigned = in progress, open PR = review, merged = done) or use a GitHub Projects v2 single-select field called `Status`. | Node colour and Status perspective | Backlog |
 | Linked PR | Put `Closes #123` in the PR description, or link it from the issue's Development panel. | PR link (opens on GitHub), lines of code, review state, checks | No PR data |
@@ -39,7 +39,7 @@ Label colours only matter on GitHub; Mission Control colours nodes by status.
 Title:     PAY-3: Routing rules engine
 Labels:    module:payments  type:feature  priority:P0
 Milestone: M1 · Payments core
-Assignee:  @khoa
+Assignee:  @sam
 
 Route by amount, currency, BIN/issuer, country, product, campaign, MID load
 and rolling approval rate. Weighted load balancing. Rules ordered and testable.
@@ -55,7 +55,7 @@ An issue template that follows this model is in `.github/ISSUE_TEMPLATE/feature.
 
 ## Pull requests
 
-- Branch: `<assignee>/<key>-short-name`, e.g. `khoa/pay-3-routing-rules`
+- Branch: `<assignee>/<key>-short-name`, e.g. `sam/pay-3-routing-rules`
 - PR description starts with `Closes #103` so GitHub links it and closes the issue on merge
 - One PR per issue where possible. If a PR covers several issues, add a `Closes` line for each
 - Draft PRs count as in progress; ready-for-review PRs count as in review

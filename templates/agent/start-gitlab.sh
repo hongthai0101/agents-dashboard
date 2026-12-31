@@ -53,31 +53,40 @@ if [ "$in_use" -ge "$max" ] && [ ! -d "$dir" ]; then
   exit 3
 fi
 
-# One claim per issue, across machines: the oldest "agent-claim:" note wins. A claim this machine made on an
-# earlier try (one that stopped before the agent started) still counts as ours.
-first_claim() {
+# One claim per issue, across machines: the oldest "agent-claim:" note wins, until an "agent-release: <claimer>" note
+# frees the issue (how it moves to another machine). A claim this machine made on an earlier try (one that stopped
+# before the agent started) still counts as ours.
+claimer() {
   gl "${api_root}/issues/${n}/notes?sort=asc&order_by=created_at&per_page=100" \
-    | json 'v.filter((x) => !x.system && x.body.startsWith("agent-claim:")).map((x) => x.body)[0] ?? ""'
+    | json 'v.filter((x) => !x.system).reduce((o, x) => { const m = /^agent-(claim|release): (\S+)/.exec(x.body); return !m ? o : m[1] === "claim" ? o || m[2] : m[2] === o ? "" : o; }, "")'
 }
-first="$(first_claim)"
-if [ -z "$first" ]; then
+owner="$(claimer)"
+if [ -z "$owner" ]; then
   glab issue note "$n" "${repo_flag[@]}" -m "agent-claim: ${prefix} $(date -u +%Y-%m-%dT%H:%M:%SZ) $$" >/dev/null
-  first="$(first_claim)"
+  owner="$(claimer)"
 fi
-owner="$(printf '%s' "${first#agent-claim: }" | cut -d' ' -f1)"
 if [ "$owner" != "$prefix" ]; then
   echo "Issue #${n} was claimed first by ${owner}. Pick another one."
   exit 2
 fi
 
-if git -C "$root" show-ref --verify --quiet "refs/heads/${branch}"; then
+if git -C "$root" worktree list --porcelain | grep -qxF "branch refs/heads/${branch}"; then
   echo "Branch ${branch} already exists here. Is another agent on this machine working on #${n}?"
   exit 4
 fi
 
 git -C "$root" fetch -q origin "$base"
 mkdir -p "$wt_root"
-git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${base}"
+# Work an earlier agent left on the branch (the issue was paused, or moved here from another machine) carries on from there.
+git -C "$root" fetch -q origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>/dev/null || true
+if git -C "$root" show-ref --verify --quiet "refs/heads/${branch}"; then
+  git -C "$root" worktree add -q "$dir" "$branch"
+  git -C "$dir" merge -q --ff-only "origin/${branch}" 2>/dev/null || true
+elif git -C "$root" show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+  git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${branch}"
+else
+  git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${base}"
+fi
 
 # Find a free slot number for the agent's name (1..max).
 slot=1

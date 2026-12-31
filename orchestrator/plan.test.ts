@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { startsCommand, nextRank, noWorktreeSlot, fixPrompt, openQuestion, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, requestNote, step, type Observation, type Run } from './plan';
+import { autoProceed, pinnedCommit, startsCommand, nextRank, noWorktreeSlot, fixPrompt, openQuestion, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, requestNote, step, type Observation, type Run } from './plan';
 import { authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { setOwnerName } from '../shared/agents';
 
@@ -22,6 +22,20 @@ describe('step: author agent', () => {
     expect(step(run(), obs({ authorAlive: true, quietMinutes: 45 }), lim)).toEqual([{ do: 'state', state: 'stalled', note: 'No output for 45 minutes.' }]);
     expect(step(run({ state: 'stalled' }), obs({ authorAlive: true, quietMinutes: 2 }), lim)).toEqual([{ do: 'state', state: 'working' }]);
   });
+  it('stops an author silent for hungMinutes, so its PR moves on', () => {
+    const hung = { ...lim, hungMinutes: 60 };
+    const [a] = step(run({ state: 'stalled', pr: 388 }), obs({ authorAlive: true, quietMinutes: 61 }), hung);
+    expect(a).toMatchObject({ do: 'stop-author' });
+    expect((a as { note: string }).note).toContain('PR #388 goes on to review');
+    expect(step(run({ state: 'stalled' }), obs({ authorAlive: true, quietMinutes: 45 }), hung)).toEqual([]);
+    // Off when unset or 0.
+    expect(step(run({ state: 'stalled' }), obs({ authorAlive: true, quietMinutes: 600 }), lim)).toEqual([]);
+    expect(step(run({ state: 'stalled' }), obs({ authorAlive: true, quietMinutes: 600 }), { ...lim, hungMinutes: 0 })).toEqual([]);
+  });
+  it('gives a stopped hung author without a PR its one nudge, though its session left no result', () => {
+    expect(step(run({ hungStopped: 1 }), obs({ authorResult: null }), lim)[0]).toMatchObject({ do: 'resume', nudge: true });
+    expect(step(run({ hungStopped: 1, nudged: true }), obs({ authorResult: null }), lim)[0]).toMatchObject({ do: 'state', state: 'needs-you' });
+  });
   it('nudges once when the agent stops without a PR, then hands it to the maintainer with its last message', () => {
     expect(step(run(), obs(), lim)[0]).toMatchObject({ do: 'resume', nextRound: false, nudge: true });
     const [a] = step(run({ nudged: true }), obs(), lim);
@@ -34,8 +48,16 @@ describe('step: author agent', () => {
     expect(a).toMatchObject({ do: 'state', state: 'needs-you' });
     expect((a as { note: string }).note).toContain('> Which registrar holds example.com?');
   });
-  it('names the commands the agent was refused', () => {
-    const [a] = step(run(), obs({ authorResult: { ok: true, sessionId: 's', text: 'blocked', denied: ['git fetch origin', 'gh issue view 86'] } }), lim);
+  it('resumes an agent once when its commands were refused, telling it how to work without them', () => {
+    const [a] = step(run(), obs({ authorResult: { ok: true, sessionId: 's', text: 'blocked', denied: ['B=x; git diff origin/main...$B'] } }), lim);
+    expect(a).toMatchObject({ do: 'resume', nudge: true, nextRound: false });
+    const prompt = (a as { prompt: string }).prompt;
+    expect(prompt).toContain('`B=x; git diff origin/main...$B`');
+    expect(prompt).toContain('run_in_background');
+    expect(prompt).toContain('Read');
+  });
+  it('names the commands the agent was refused once it has had its retry', () => {
+    const [a] = step(run({ nudged: true }), obs({ authorResult: { ok: true, sessionId: 's', text: 'blocked', denied: ['git fetch origin', 'gh issue view 86'] } }), lim);
     expect(a).toMatchObject({ do: 'state', state: 'needs-you' });
     expect((a as { note: string }).note).toContain('`git fetch origin`, `gh issue view 86`');
   });
@@ -156,6 +178,7 @@ describe('prompts', () => {
   it('names the owner from agents.ownerName, or "the maintainer" by default', () => {
     expect(authorPrompt({ issue: 7, title: 't' })).toContain('it is how the maintainer follows your work');
     expect(authorPrompt({ issue: 7, title: 't', note: 'n' })).toContain('Note from the maintainer:');
+    expect(authorPrompt({ issue: 7, title: 't' })).toContain('Never start a subagent with `run_in_background`');
     setOwnerName('Sam');
     try {
       const p = authorPrompt({ issue: 7, title: 't' });
@@ -205,4 +228,38 @@ describe('startsCommand (hold or resume starting queued issues, from the heartbe
     expect(startsCommand('please hold')).toBeNull();
     expect(startsCommand('hold <!-- mc -->')).toBeNull();
   });
+});
+
+describe('autoProceed', () => {
+  const at = '2026-12-01T04:00:00Z';
+  const now = Date.parse('2026-12-01T04:31:00Z');
+  const base = { title: 'ENG-12: palette search', labels: ['module:customers'], now, minutes: 30 };
+  it('waits for the maintainer until the time is up', () => {
+    expect(autoProceed({ ...base, question: { body: 'Which digit limit? Recommendation: A', at }, now: Date.parse('2026-12-01T04:20:00Z') }).go).toBe(false);
+    expect(autoProceed({ ...base, question: null }).go).toBe(false);
+  });
+  it('goes ahead on a routine question after the wait', () => {
+    expect(autoProceed({ ...base, question: { body: 'Which digit limit? Recommendation: A', at } })).toMatchObject({ go: true });
+  });
+  it('never decides protected topics or labels', () => {
+    expect(autoProceed({ ...base, question: { body: 'Should the refund button need approval?', at } })).toMatchObject({ go: false, why: 'mentions "refund"' });
+    expect(autoProceed({ ...base, title: 'PAY-3: payment retries', question: { body: 'A or B?', at } }).go).toBe(false);
+    expect(autoProceed({ ...base, labels: ['type:design'], question: { body: 'A or B?', at } }).go).toBe(false);
+    expect(autoProceed({ ...base, question: { body: 'This needs a design change first. A or B?', at } }).go).toBe(false);
+  });
+  it('does not mistake "product" for production', () => {
+    expect(autoProceed({ ...base, question: { body: 'The product spec says X. A or B?', at } }).go).toBe(true);
+  });
+  it('an agent-proceed note answers the question', () => {
+    const c = (body: string, t: string) => ({ body, created_at: t });
+    expect(openQuestion([c('agent-question: A or B?', '1'), c('<!-- mc -->\nagent-proceed: going ahead', '2')])).toBeNull();
+  });
+});
+
+describe('pinnedCommit (--pin)', () => {
+  const sha = 'a'.repeat(40);
+  it('takes a full commit from the first line', () => {
+    expect(pinnedCommit(`${sha}\n`)).toBe(sha);
+  });
+  it.each(['', 'main', 'abc1234', `${sha}0`, `# note\n${sha}`])('ignores %j', (t) => { expect(pinnedCommit(t)).toBeNull(); });
 });

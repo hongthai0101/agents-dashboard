@@ -95,6 +95,16 @@ The next push to `main` deploys. The run summary shows the commit and the endpoi
 Secrets the app needs at runtime (the GitHub token, the site password) stay in Secrets Manager
 (`mission-control/app`); the pipeline never sees them.
 
+**Private configs.** The pipeline packages what is in git, so only the public template. Give the app your own repositories'
+configs in the same secret, as the key `MC_CONFIGS` next to `GITHUB_TOKEN` and `MC_PASSWORD`:
+
+```json
+{ "GITHUB_TOKEN": "…", "MC_PASSWORD": "…", "MC_CONFIGS": { "your-org/your-repo": { "name": "Your project" } } }
+```
+
+The app reads the secret when a process starts, so a change shows after the next deploy or cold start. A deploy from your
+own machine (`npm run deploy:aws`) also packages the private files in `configs/`.
+
 ## Using it in another project
 
 1. Call the reusable workflows from that repository's `.github/workflows/ci.yml`:

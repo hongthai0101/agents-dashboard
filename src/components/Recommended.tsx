@@ -3,7 +3,7 @@ import { prioRank } from '../../shared/adapter';
 import { groomedRank } from '../../shared/agents';
 import type { Graph, GraphNode } from '../../shared/types';
 import type { Readiness } from '../api';
-import { focusNode } from '../graph/Scene';
+import { focusNode } from '../graph/rig';
 import { getReadiness } from '../readiness';
 import { useMC } from '../store';
 import { INK2, PRIO_COLORS } from '../theme';

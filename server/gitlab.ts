@@ -6,12 +6,12 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { glCanWrite } from '../shared/forge';
 import type { RawIssue } from '../shared/types';
 import { GitHubError } from './github';
+import type { IssueSource } from './issueSync';
 
 const run$ = promisify(execFile);
-const DAY = 86_400_000;
-const daysSince = (iso?: string | null) => (iso ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / DAY)) : 0);
 
 export class GitLabError extends GitHubError {}
 
@@ -53,21 +53,11 @@ async function call<T>(method: string, path: string, body?: unknown, raw = false
   return (raw ? text : text ? JSON.parse(text) : null) as T;
 }
 const proj = (repo: string) => `projects/${encodeURIComponent(repo)}`;
-async function all<T>(path: string, max = 1000): Promise<T[]> {
-  const out: T[] = [];
-  for (let page = 1; out.length < max; page++) {
-    const batch = await call<T[]>('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
-    out.push(...batch);
-    if (batch.length < 100) break;
-  }
-  return out;
-}
-
 interface GlIssue {
   iid: number; title: string; description: string | null; state: 'opened' | 'closed'; labels: string[]; milestone: { title: string } | null;
   assignees: { username: string }[]; user_notes_count: number; web_url: string; created_at: string; closed_at: string | null; updated_at: string;
 }
-interface GlMr { iid: number; state: 'opened' | 'closed' | 'merged' | 'locked'; draft?: boolean; description: string | null; source_branch: string; web_url: string; created_at: string; merged_at: string | null }
+interface GlMr { iid: number; project_id?: number; updated_at?: string; state: 'opened' | 'closed' | 'merged' | 'locked'; draft?: boolean; description: string | null; source_branch: string; web_url: string; created_at: string; merged_at: string | null }
 
 /** Issues a merge request closes: GitLab's default closing pattern in its description, or a branch named after the issue. */
 export function closedIssues(mr: { description: string | null; source_branch: string }): number[] {
@@ -90,17 +80,62 @@ export function mapIssue(i: GlIssue, mrs: GlMr[]): RawIssue {
     // GitLab's list API has no line counts, so the size metric stays 0 for merge requests.
     pull_request: pr ? { number: pr.iid, state: pr.state === 'opened' ? 'open' : 'closed', merged: pr.state === 'merged', draft: !!pr.draft, additions: 0, deletions: 0, url: pr.web_url, mergedAt: pr.merged_at } : null,
     metrics: { loc: 0, tests: 0, failing: 0 },
-    days_in_status: daysSince(since), project_status: null, parent: null,
+    days_in_status: 0, status_since: since, project_status: null, parent: null,
   };
 }
 
-/** Every issue in a project, each with the merge request that closes it. */
-export async function fetchIssues(repo: string, max = 1000): Promise<RawIssue[]> {
-  const [issues, mrs] = await Promise.all([
-    all<GlIssue>(`${proj(repo)}/issues?state=all&order_by=created_at&sort=asc`, max),
-    all<GlMr>(`${proj(repo)}/merge_requests?state=all&order_by=created_at&sort=desc`, 500),
-  ]);
-  return issues.map((i) => mapIssue(i, mrs));
+/** The merge requests known per project, newest first, so a page of issues can be matched to theirs. */
+const known = new Map<string, Promise<Map<number, GlMr>>>();
+/** Pages of 100 merge requests read the first time, newest first. */
+const MR_PAGES = 10;
+function knownMrs(repo: string): Promise<Map<number, GlMr>> {
+  let k = known.get(repo);
+  if (!k) {
+    k = (async () => {
+      const mrs: GlMr[] = [];
+      for (let page = 1; page <= MR_PAGES; page += 5) {
+        const some = await Promise.all([0, 1, 2, 3, 4].map((i) => call<GlMr[]>('GET', `${proj(repo)}/merge_requests?state=all&order_by=created_at&sort=desc&per_page=100&page=${page + i}`)));
+        mrs.push(...some.flat());
+        if (some[4].length < 100) break;
+      }
+      return new Map(mrs.map((m) => [m.iid, m]));
+    })();
+    k.catch(() => known.delete(repo)); // read them again next time
+    known.set(repo, k);
+  }
+  return k;
+}
+const newestFirst = (mrs: Map<number, GlMr>) => [...mrs.values()].sort((a, b) => b.iid - a.iid);
+
+/** Reads a project's issues page by page, each with the merge request that closes it (server/issueSync.ts decides what to read). */
+export function issueSource(repo: string): IssueSource {
+  const list = async (query: string, cursor: string | null) => {
+    const page = Number(cursor ?? 1);
+    const [issues, mrs] = await Promise.all([call<GlIssue[]>('GET', `${proj(repo)}/issues?${query}&per_page=100&page=${page}`), knownMrs(repo).then(newestFirst)]);
+    return { issues: issues.map((i) => mapIssue(i, mrs)), next: issues.length < 100 ? null : String(page + 1) };
+  };
+  return {
+    page: (state, cursor) => list(`state=${state === 'open' ? 'opened' : 'closed'}&order_by=created_at&sort=asc`, cursor),
+    changed: (since, cursor) => list(`state=all&updated_after=${encodeURIComponent(since)}&order_by=updated_at&sort=asc`, cursor),
+    async linked(since) {
+      const k = await knownMrs(repo), out = new Set<number>();
+      for (let page = 1; page <= 5; page++) {
+        const mrs = await call<GlMr[]>('GET', `${proj(repo)}/merge_requests?state=all&updated_after=${encodeURIComponent(since)}&per_page=100&page=${page}`);
+        for (const m of mrs) { k.set(m.iid, m); for (const n of closedIssues(m)) out.add(n); }
+        if (mrs.length < 100) break;
+      }
+      return [...out];
+    },
+    async byNumber(numbers) {
+      const out: RawIssue[] = [];
+      for (let i = 0; i < numbers.length; i += 50) {
+        const some = numbers.slice(i, i + 50);
+        out.push(...(await list(`state=all&${some.map((n) => `iids[]=${n}`).join('&')}`, null)).issues);
+      }
+      return out;
+    },
+    alwaysLinked: true,
+  };
 }
 
 /** The project's web address and default branch. */
@@ -124,12 +159,12 @@ export async function fetchRepoConfig(repo: string): Promise<unknown | null> {
 /** An issue plus its open "blocked by" issues (linked issues; GitLab Premium), straight from GitLab. */
 export async function fetchReadiness(repo: string, n: number) {
   const [i, links] = await Promise.all([
-    call<GlIssue & { project_id: number }>('GET', `${proj(repo)}/issues/${n}`),
+    call<GlIssue & { project_id: number; author?: { username: string } }>('GET', `${proj(repo)}/issues/${n}`),
     call<(GlIssue & { link_type?: string; project_id?: number })[]>('GET', `${proj(repo)}/issues/${n}/links`).catch(() => []),
   ]);
   return {
     number: i.iid, title: i.title, state: (i.state === 'opened' ? 'open' : 'closed') as 'open' | 'closed',
-    labels: i.labels.map((name) => ({ name })), assignees: i.assignees.map((a) => ({ login: a.username })),
+    labels: i.labels.map((name) => ({ name })), assignees: i.assignees.map((a) => ({ login: a.username })), user: i.author ? { login: i.author.username } : null,
     openBlockers: links.filter((l) => l.link_type === 'is_blocked_by' && l.state === 'opened' && (l.project_id === undefined || l.project_id === i.project_id)).map((l) => ({ number: l.iid, title: l.title })),
     openSubIssues: 0,
   };
@@ -138,13 +173,32 @@ export async function fetchReadiness(repo: string, n: number) {
 export async function addLabels(repo: string, n: number, labels: string[]) {
   await call('PUT', `${proj(repo)}/issues/${n}`, { add_labels: labels.join(',') });
 }
-/** An issue's comments (the latest 100), oldest first, without GitLab's own activity notes. */
-export async function fetchComments(repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string } }[]> {
-  const [i, notes] = await Promise.all([
+const writers = new Map<string, { at: number; ok: Promise<boolean | null> }>();
+/** Whether this login may write to the project, kept for ten minutes; null when these credentials can't read the member list. */
+function canWrite(repo: string, login: string): Promise<boolean | null> {
+  const key = `${repo} ${login}`, hit = writers.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.ok;
+  const ok = call<{ username: string; access_level: number }[]>('GET', `${proj(repo)}/members/all?query=${encodeURIComponent(login)}&per_page=100`).then((m) => glCanWrite(m, login), () => null);
+  if (writers.size > 1_000) writers.clear();
+  writers.set(key, { at: Date.now(), ok });
+  void ok.then((v) => { if (v === null) writers.delete(key); });
+  return ok;
+}
+/**
+ * An issue's comments (the latest 100), oldest first, without GitLab's own activity notes. GitLab doesn't say how a commenter
+ * relates to the project, so that is read from its members, and given in GitHub's words for insiderComments().
+ */
+export async function fetchComments(repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string; login?: string }; author_association?: string }[]> {
+  const [i, all] = await Promise.all([
     call<GlIssue>('GET', `${proj(repo)}/issues/${n}`),
-    call<{ id: number; body: string; created_at: string; system: boolean }[]>('GET', `${proj(repo)}/issues/${n}/notes?sort=desc&order_by=created_at&per_page=100`),
+    call<{ id: number; body: string; created_at: string; system: boolean; author?: { username: string } }[]>('GET', `${proj(repo)}/issues/${n}/notes?sort=desc&order_by=created_at&per_page=100`),
   ]);
-  return notes.filter((x) => !x.system).reverse().map((x) => ({ body: x.body, created_at: x.created_at, html_url: `${i.web_url}#note_${x.id}`, user: { type: 'User' } }));
+  const notes = all.filter((x) => !x.system).reverse();
+  const may = new Map(await Promise.all([...new Set(notes.map((x) => x.author?.username ?? ''))].map(async (l) => [l, l ? await canWrite(repo, l) : false] as const)));
+  return notes.map((x) => {
+    const ok = may.get(x.author?.username ?? '');
+    return { body: x.body, created_at: x.created_at, html_url: `${i.web_url}#note_${x.id}`, user: { type: 'User', login: x.author?.username }, ...(ok === null ? {} : { author_association: ok ? 'MEMBER' : 'NONE' }) };
+  });
 }
 export async function addComment(repo: string, n: number, body: string) {
   await call('POST', `${proj(repo)}/issues/${n}/notes`, { body });

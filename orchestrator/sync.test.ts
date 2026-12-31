@@ -20,9 +20,9 @@ describe('keeping a reviewed PR up to date with its base branch', () => {
   it('asks only once per head', () => {
     expect(step(run({ syncFrom: reviewed }), obs({ behind: true }), lim)).toEqual([]);
   });
-  it('does not sync a PR with failing CI or a conflict: those go to the repair queue', () => {
+  it('does not sync a PR with failing CI or a conflict: CI goes to the repair queue, a conflict straight to its agent', () => {
     expect(step(run(), obs({ behind: true, ci: { ok: false, failing: ['api'] } }), lim)[0]).toMatchObject({ do: 'resume', repair: true });
-    expect(step(run(), obs({ behind: true, conflict: true }), lim)[0]).toMatchObject({ do: 'resume', repair: true });
+    expect(step(run(), obs({ behind: true, conflict: true }), lim)[0]).toMatchObject({ do: 'resume', repair: false });
   });
   it('carries the reviews over to GitHub\'s merge of the base branch, with no fresh reviewers', () => {
     const o = obs({ pr: pr('bbbb2222'), headParents: [reviewed, 'main0000'], ci: null });

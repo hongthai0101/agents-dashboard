@@ -14,7 +14,9 @@ export function resolveStatus(raw: RawIssue, cfg: RepoConfig): string {
   }
   const pr = raw.pull_request;
   const labels = raw.labels.map((l) => l.name);
-  if (pr?.merged || (raw.state === 'closed' && raw.stateReason !== 'not_planned' && !pr)) return byStage('merged');
+  // Done: the linked PR merged, or the issue was closed (as completed). A closed issue is done even when its linked
+  // PR was closed unmerged (the work landed another way), as the config's rule says.
+  if (pr?.merged || (raw.state === 'closed' && raw.stateReason !== 'not_planned')) return byStage('merged');
   if (pr && pr.state === 'open' && !pr.draft) return byStage('pr');
   if (pr?.draft || labels.includes('status:in-progress') || raw.assignees.length) return byStage('progress');
   return first;
@@ -33,6 +35,10 @@ export function dimValue(raw: RawIssue, dim: DimensionDef, status: string): stri
 }
 
 const RELATED = /\n\s*Related:/i;
+/** The part of an issue's text the Inspector shows. */
+export const issueText = (body: string) => body.split(RELATED)[0].trim() || '(no description)';
+/** The issues a text mentions, each once: `#123` and keys such as `PAY-3`. */
+export const references = (body: string): string[] => [...new Set(body.match(/#\d+|\b[A-Z]{2,5}-\d+\b/g) ?? [])];
 
 export function normalize(cfg: RepoConfig, raws: RawIssue[]): GraphNode[] {
   const re = cfg.key.pattern ? new RegExp(cfg.key.pattern) : null;
@@ -51,7 +57,7 @@ export function normalize(cfg: RepoConfig, raws: RawIssue[]): GraphNode[] {
       cfg.dimensions.forEach((d) => (dim[d.id] = dimValue(raw, d, status)));
       const pr = raw.pull_request;
       return {
-        id, issue: raw.number, title, text: raw.body.split(RELATED)[0].trim() || '(no description)', body: raw.body,
+        id, issue: raw.number, title, text: raw.body === undefined ? null : issueText(raw.body), refs: raw.refs ?? references(raw.body ?? ''),
         status, stage: S.stage, open: raw.state === 'open', dim, labels: raw.labels.map((l) => l.name), milestone: raw.milestone?.title ?? null,
         who: raw.assignees[0]?.login ?? null, comments: raw.comments, pr: pr ? pr.number : null, prDraft: !!pr?.draft,
         prMerged: !!pr?.merged, prMergedAt: pr?.mergedAt ?? null, prQueue: pr?.queuePosition ?? null,
@@ -83,7 +89,7 @@ export function buildLinks(cfg: RepoConfig, nodes: GraphNode[], raws: RawIssue[]
   for (const rule of cfg.links) {
     if (rule === 'body-references') {
       for (const n of nodes) {
-        for (const ref of n.body.match(/#\d+|\b[A-Z]{2,5}-\d+\b/g) ?? []) {
+        for (const ref of n.refs) {
           add(n, ref[0] === '#' ? byNum.get(+ref.slice(1)) : byId.get(ref), 'ref');
         }
       }
@@ -167,7 +173,7 @@ export function detectConfig(repo: string, raws: RawIssue[]): RepoConfig {
   ];
   const primary = labelDims[0]?.id ?? 'milestone';
   return {
-    repo, name: repo.split('/')[1], itemNoun: keyed ? 'Feature' : 'Issue',
+    repo, name: repo.split('/').pop()!, itemNoun: keyed ? 'Feature' : 'Issue',
     key: { pattern: keyed ? '^([A-Z]{2,5}-\\d+):\\s*' : null },
     statusSource: hasProject ? 'project:Status' : 'derived',
     statuses, dimensions, primary, priority: priorityDim.length ? 'priority' : null,

@@ -183,6 +183,28 @@ export function flakyIssueBody(check: string, flakes: Flake[], repo: string): st
 /* ---------- 3. auto-merge ---------- */
 
 export const HOLD_LABEL = 'mc:hold';
+/** The label an outside merge queue (Mergify) reads: it tests the PR on top of the base branch and merges it. */
+export const MERGE_LABEL = 'mc:merge';
+/** What Mergify puts on a PR it took out of its queue. */
+const DEQUEUED_LABEL = 'dequeued';
+/** A second migration in the queue gives two heads, so which one goes first stays a person's choice. */
+const MIGRATIONS = ['**/migrations/**', '**/alembic/**'];
+
+export type LabelObservation = Omit<MergeObservation, 'enabled' | 'protect' | 'queue'> & {
+  /** Each reviewer's verdict, the commit it was given on, and why it was kept without a run, if it was. */
+  reviews: Partial<Record<'spec' | 'ui' | 'code', { verdict: string; sha?: string; kept?: string }>>;
+};
+/**
+ * --merge-label: whether this host puts `mc:merge` on a ready PR, and why not. The same safeguards as merging, except that
+ * the queue does the merging, so only migrations are left to a person. All three reviewers must have run and passed on the
+ * PR's latest commit: a pass kept from an older commit, or given without a run, doesn't count.
+ */
+export function mergeLabelCheck(o: LabelObservation): { merge: boolean; why: string; person?: true } {
+  const missing = (['spec', 'ui', 'code'] as const).filter((k) => { const r = o.reviews[k]; return r?.verdict !== 'pass' || r.sha !== o.headSha || !!r.kept; });
+  if (missing.length) return { merge: false, why: `no ${missing.join(' or ')} review ran and passed on its latest commit` };
+  if (o.labels.includes(DEQUEUED_LABEL)) return { merge: false, why: 'the merge queue took it out once already' };
+  return mergeCheck({ ...o, enabled: true, protect: MIGRATIONS, queue: true });
+}
 
 /**
  * Paths the orchestrator never merges on its own (the maintainer's rule: "app code only"): infrastructure, CI and deploy
@@ -206,6 +228,11 @@ export interface AutoMergeConfig {
    * on its own, e.g. `"**\/migrations/**"`. It can only release built-in entries: `protect` always wins.
    */
   allow?: string[];
+  /**
+   * Merge through GitHub's merge queue (main's ruleset must require it; private repos need Enterprise Cloud): a ready PR is
+   * added to the queue instead of merged, and the queue tests and merges it with the PRs queued alongside it.
+   */
+  queue?: boolean;
 }
 
 /** The paths that need the maintainer for this repo: the built-in list minus `allow`, plus the repo's own `protect`. */
@@ -248,24 +275,31 @@ export interface MergeObservation {
   protect: string[];
   /** The maintainer's comments the agent hasn't handled yet. */
   peNotes: number;
+  /** An agent-question on the issue or PR that the maintainer hasn't answered by hand. */
+  openQuestion?: boolean;
   /** The default branch's own checks: failing, or still running (none reported yet counts as running). */
   main: { failing: string[]; pending: boolean };
+  /** The repo merges through GitHub's merge queue: the queue tests each PR on top of the latest base, so a PR that is only behind, or a base whose checks are still running, doesn't hold it. */
+  queue?: boolean;
 }
 
 /** Whether the orchestrator merges this PR now, and why not. Every safeguard must hold. */
-export function mergeCheck(o: MergeObservation): { merge: boolean; why: string } {
+export function mergeCheck(o: MergeObservation): { merge: boolean; why: string; /** Only a person can clear it. */ person?: true } {
   const no = (why: string) => ({ merge: false, why });
+  const person = (why: string) => ({ merge: false, why, person: true as const });
   if (!o.enabled) return no('auto-merge is off');
   if (o.state !== 'ready') return no('not ready');
   if (o.reviewedSha !== o.headSha) return no('the reviews are for another commit');
   if (!o.ci?.ok) return no('CI is not green');
-  if (o.behind || o.conflict) return no('not up to date with the base branch');
-  if (o.labels.includes(HOLD_LABEL)) return no(`${owner()} put ${HOLD_LABEL} on it`);
+  if (o.conflict) return no('it conflicts with the base branch');
+  if (o.behind && !o.queue) return no('not up to date with the base branch');
+  if (o.labels.includes(HOLD_LABEL)) return person(`${owner()} put ${HOLD_LABEL} on it`);
   if (o.peNotes > 0) return no(`${owners()} latest comments aren't handled yet`);
-  if (o.headBranch === 'mc/decisions') return no(`the decisions log is merged by ${owner()}`);
+  if (o.openQuestion) return no(`the agent asked ${owner()} a question that has no answer yet`);
+  if (o.headBranch === 'mc/decisions') return person(`the decisions log is merged by ${owner()}`);
   const prot = protectedFiles(o.files, o.protect);
-  if (prot.length) return no(`it changes ${prot.length === 1 ? prot[0] : `${prot.length} files ${owner()} merges (${prot.slice(0, 3).join(', ')}${prot.length > 3 ? ', …' : ''})`}`);
+  if (prot.length) return person(`it changes ${prot.length === 1 ? prot[0] : `${prot.length} files ${owner()} merges (${prot.slice(0, 3).join(', ')}${prot.length > 3 ? ', …' : ''})`}`);
   if (o.main.failing.length) return no(`the base branch is red (${o.main.failing.join(', ')})`);
-  if (o.main.pending) return no("the base branch's checks are still running");
+  if (o.main.pending && !o.queue) return no("the base branch's checks are still running");
   return { merge: true, why: 'every safeguard holds' };
 }

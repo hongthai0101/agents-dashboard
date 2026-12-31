@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_BUDGET, lostClaim, heartbeatDue, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs, withRtk } from './plan';
-import { issueRunSettings, runSettingLabels } from '../shared/agents';
+import { DEFAULT_BUDGET, chargeLaunches, lostClaim, heartbeatDue, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs, withRtk } from './plan';
+import { isQueueLabel, isQueueName, issueRunSettings, queueLabel, runSettingLabels } from '../shared/agents';
 import { isHuman, MC_MARK } from './context';
 import { reviewComment } from './reviewers';
 import { mergeStatuses, onlineWindowMs, type OrchestratorStatus } from '../shared/agents';
@@ -28,6 +28,18 @@ describe('lostClaim: several hosts start the same issue', () => {
   it('treats every other start failure as a real failure', () => {
     expect(lostClaim('Issue #12 is assigned or in progress without an agent claim, so someone may be on it.')).toBe(false);
     expect(lostClaim('Issue #12 is blocked by #4.')).toBe(false);
+  });
+});
+
+describe('a queue for one host (--queue)', () => {
+  it('reads the shared label without a name, and a label of its own with one', () => {
+    expect(queueLabel()).toBe('mc:queued');
+    expect(queueLabel('dana')).toBe('mc:queued:dana');
+    expect(['mc:queued', 'mc:queued:dana', 'mc:paused'].map(isQueueLabel)).toEqual([true, true, false]);
+  });
+  it('refuses a missing name, another option in its place, and names that do not fit a label', () => {
+    expect(['dana', 'dana-mac-2'].every(isQueueName)).toBe(true);
+    expect([undefined, '', '--host', 'Dana', 'a b', 'x'.repeat(31)].some(isQueueName)).toBe(false);
   });
 });
 
@@ -78,6 +90,14 @@ describe("usageLimit: Claude's plan limit is a pause, not a verdict", () => {
   it('rolls over to tomorrow when the reset hour has passed today', () => {
     expect(usageLimit("You've hit your 5-hour limit · resets 6am (UTC)", now)).toBe(Date.parse('2026-11-29T06:01:00Z'));
   });
+  it('reads the reset from when the message was written, so a message read again after its reset means now', () => {
+    // A 15:11 message ("resets 4:10pm") read again at 16:12 after a restart paused the host until 16:11 the next day.
+    const at = Date.parse('2026-12-02T15:11:20Z');
+    const later = Date.parse('2026-12-02T16:12:31Z');
+    expect(usageLimit("You've hit your 5-hour limit · resets 4:10pm (UTC)", later, at)).toBe(later);
+    expect(usageLimit("You've hit your 5-hour limit · resets 4:10pm (UTC)", at, at)).toBe(Date.parse('2026-12-02T16:11:00Z'));
+    expect(usageLimit("You've hit your 5-hour limit · resets 1am (America/New_York)", later, at)).toBe(later);
+  });
   it('waits 15 minutes when the message names no UTC reset time', () => {
     expect(usageLimit("You've hit your 5-hour limit · resets 1am (America/New_York)", now)).toBe(now + 15 * 60_000);
   });
@@ -107,6 +127,17 @@ describe('loop railguard', () => {
     expect(over?.scope).toBe('host');
     expect(over?.until).toBe(now - 3_000_000 + 3_600_000);
     expect(overBudget(null, 'author', 1, null, recent.map((t) => t - 1_000_000), b, now)).toBeNull();
+  });
+  it("charges the host's hourly budget only for runs that started, so lost claims don't pause an idle host", () => {
+    // 60 tries to start issues another host already holds: none started a Claude run, so none is charged.
+    let recent: number[] = [];
+    for (let i = 0; i < 60; i++) expect(overBudget(null, 'other', 1, null, recent, b, now + i)).toBeNull();
+    expect(recent).toHaveLength(0);
+    // A run that did start is charged, and entries older than an hour drop out.
+    recent = chargeLaunches([now - 4_000_000, now - 10], 3, now);
+    expect(recent).toEqual([now - 10, now, now, now]);
+    recent = chargeLaunches(Array.from({ length: 59 }, () => now - 5), 1, now);
+    expect(overBudget(null, 'other', 1, null, recent, b, now)?.scope).toBe('host');
   });
   it("never reads the orchestrator's review verdicts as the maintainer's replies", () => {
     const v = reviewComment('code', 'abcdef1234', { verdict: 'fail', findings: [{ title: 't', detail: 'd' }] }, 1);

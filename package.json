@@ -13,8 +13,10 @@
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc -b",
+    "check:private": "node scripts/check-private.mjs",
     "test": "vitest run",
     "orchestrator": "tsx orchestrator/index.ts",
+    "digest": "tsx orchestrator/digest.ts",
     "test:watch": "vitest",
     "package:aws": "npm run build && node scripts/package-aws.mjs",
     "deploy:aws": "npm run package:aws && aws lambda-web deploy --name ${MC_FUNCTION_NAME:-mission-control} --code .aws-build --region ${AWS_REGION:-us-east-2} --env APP_COMMIT=$(git rev-parse HEAD)"
@@ -23,6 +25,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-secrets-manager": "^3.1179.0",
     "@hono/node-server": "^2.1.11",
     "@react-three/drei": "^10.7.9",

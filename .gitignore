@@ -5,3 +5,8 @@ dist
 *.log
 .aws-build
 .run
+# Private configs for your own repositories (AGENT.md, "Private information"). Only the public template is committed.
+configs/*
+!configs/template.json
+.env.*
+!.env.example

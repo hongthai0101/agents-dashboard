@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
-import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, restPr, freeSlots, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
+import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, mergeLabelCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
+import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, ownChecks, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
 
 const now = Date.parse('2026-11-29T04:00:00Z');
 const fix = (o: Partial<MainFix> = {}): MainFix => ({ issue: 170, sha: 'm1', checks: ['web'], branch: 'mc/fix-main-m1', dir: '/w', pid: null, log: '', sessionId: 's', pr: 171, rounds: 0, since: '', ...o });
@@ -93,6 +93,13 @@ describe('auto-merge: app code only', () => {
   it('merges an app-code PR that meets every safeguard', () => {
     expect(mergeCheck(m())).toEqual({ merge: true, why: 'every safeguard holds' });
   });
+  it('with the merge queue, queues a PR that is only behind while the base checks still run, but never a conflicting one', () => {
+    expect(mergeCheck(m({ behind: true })).merge).toBe(false);
+    expect(mergeCheck(m({ main: { failing: [], pending: true } })).merge).toBe(false);
+    expect(mergeCheck(m({ queue: true, behind: true, main: { failing: [], pending: true } })).merge).toBe(true);
+    expect(mergeCheck(m({ queue: true, conflict: true })).merge).toBe(false);
+    expect(mergeCheck(m({ queue: true, main: { failing: ['ci-ok'], pending: false } })).merge).toBe(false);
+  });
   it.each([
     ['infra/src/stacks/compute-stack.ts'], ['.github/workflows/deploy.yml'], ['Dockerfile'], ['apps/api/alembic/versions/2026_x.py'],
     ['apps/api/src/shop_api/modules/payments/router.py'], ['docs/product/decisions.md'], ['docs/engineering/ci-cd.md'], ['CLAUDE.md'],
@@ -116,6 +123,10 @@ describe('auto-merge: app code only', () => {
       expect(autoMergeProtect({ allow: ['apps/checkout/**'], protect: ['apps/checkout/**'] })).toContain('apps/checkout/**');
     });
   });
+  it('says it waits for the maintainer\'s answer when an agent question is open', () => {
+    expect(mergeCheck(m({ openQuestion: true })).why).toMatch(/answer/);
+    expect(mergeCheck(m({ openQuestion: false })).merge).toBe(true);
+  });
   it('honours the repo\'s own protected paths', () => {
     expect(protectedFiles(['apps/checkout/src/pay.ts', 'apps/web/x.ts'], ['apps/checkout/**'])).toEqual(['apps/checkout/src/pay.ts']);
   });
@@ -129,6 +140,7 @@ describe('auto-merge: app code only', () => {
     ['conflict', { conflict: true }],
     ['on hold', { labels: ['mc:hold'] }],
     ['maintainer comment unhandled', { peNotes: 1 }],
+    ['an agent question is unanswered', { openQuestion: true }],
     ['decisions PR', { headBranch: 'mc/decisions' }],
     ['main red', { main: { failing: ['api'], pending: false } }],
     ['main still running', { main: { failing: [], pending: true } }],
@@ -223,6 +235,18 @@ describe('agent slots', () => {
   });
 });
 
+describe('per-host agent slots', () => {
+  it("lets the repo's hostMaxParallel cap a host over its --max-parallel flag, so a running host slows down without a redeploy", () => {
+    expect(hostMaxParallel({ host: 'build-box', flag: 8, perHost: { 'build-box': 5 }, repo: 3 })).toBe(5);
+    expect(hostMaxParallel({ host: 'dev-mac', flag: 1, perHost: { 'dev-mac': 0 }, repo: 3 })).toBe(0);
+  });
+  it('falls back to the flag, then the repo maxParallel, for hosts it does not name or bad values', () => {
+    expect(hostMaxParallel({ host: 'other', flag: 8, perHost: { 'build-box': 5 }, repo: 3 })).toBe(8);
+    expect(hostMaxParallel({ host: 'other', perHost: {}, repo: 4 })).toBe(4);
+    expect(hostMaxParallel({ host: 'build-box', flag: 8, perHost: { 'build-box': -1 } })).toBe(8);
+  });
+});
+
 describe('restarting the orchestrator remotely', () => {
   it('takes a "restart" comment on its heartbeat issue, but not its own comments or other words', () => {
     expect(wantsRestart('restart')).toBe(true);
@@ -248,11 +272,33 @@ describe("a PR's checks read over REST (GraphQL ran out on the EC2 host: every P
   it('turns green checks on a behind PR into CI that is ok', () => {
     expect(prCi(checkBuckets([cr(1, 'ci-ok', 'completed', 'success'), cr(2, 'codeql', 'completed', 'skipped')]))).toEqual({ ok: true, failing: [] });
   });
+  it('reads a PR waiting in the merge queue as finished CI, not as still running', () => {
+    const own = { ...cr(1, 'ci-ok', 'completed', 'success'), app: { slug: 'github-actions' } };
+    const queue = (status: string, conclusion: string | null) => ({ ...cr(2, 'Mergify Merge Queue', status, conclusion), app: { slug: 'mergify' } });
+    const ci = (runs: Parameters<typeof checkBuckets>[0]) => prCi(checkBuckets(ownChecks(runs)));
+    expect(ci([own, queue('in_progress', null)])).toEqual({ ok: true, failing: [] });
+    // The PR's own unfinished checks still hold it, and a queue check that finished counts as before.
+    expect(ci([{ ...own, status: 'in_progress', conclusion: null }, queue('in_progress', null)])).toBeNull();
+    expect(ci([own, queue('completed', 'failure')])).toEqual({ ok: false, failing: ['Mergify Merge Queue'] });
+    expect(ci([queue('in_progress', null)])).toBeNull();
+  });
   it('maps a REST pull request onto the fields the planner reads', () => {
     expect(restPr({ number: 7, state: 'open', merged_at: null, draft: false, head: { sha: 'h' }, mergeable: true, mergeable_state: 'behind' }))
       .toMatchObject({ number: 7, state: 'OPEN', headRefOid: 'h', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', isDraft: false });
     expect(restPr({ number: 8, state: 'closed', merged_at: '2026-11-29', head: { sha: 'h' } }).state).toBe('MERGED');
     expect(restPr({ number: 9, state: 'open', merged_at: null, head: { sha: 'h' }, mergeable: false, mergeable_state: 'dirty' }).mergeable).toBe('CONFLICTING');
+  });
+
+  it("a run on a branch whose earlier PR already merged is not ended by that PR (an issue built in slices)", () => {
+    const merged = { number: 818, state: 'MERGED' as const, mergedAt: '2026-12-04T23:55:00Z' };
+    // The next slice started after PR 818 merged: that PR is not this run's.
+    expect(runPr([merged], '2026-12-05T01:13:00Z')).toBeUndefined();
+    // The run that opened it still sees it merge, and ends.
+    expect(runPr([merged], '2026-12-04T20:48:00Z')).toBe(merged);
+    // An open PR on the branch is the run's, whatever merged before.
+    const open = { number: 860, state: 'OPEN' as const, mergedAt: null };
+    expect(runPr([merged, open], '2026-12-05T01:13:00Z')).toBe(open);
+    expect(runPr([{ number: 5, state: 'CLOSED' as const, mergedAt: null }], '2026-12-05T01:13:00Z')?.number).toBe(5);
   });
 });
 
@@ -277,4 +323,32 @@ describe('losesMainFixLock (two hosts opening a main-fix lock at once)', () => {
     expect(losesMainFixLock(239, [238, 239])).toBe(true);
     expect(losesMainFixLock(239, [238])).toBe(true);
   });
+});
+
+describe('mergeLabelCheck (--merge-label)', () => {
+  const pass = { verdict: 'pass', sha: 'h1' };
+  const l = (o: Partial<Parameters<typeof mergeLabelCheck>[0]> = {}) => mergeLabelCheck({
+    state: 'ready', reviewedSha: 'h1', headSha: 'h1', headBranch: 'claude/x', ci: { ok: true, failing: [] }, behind: false, conflict: false,
+    labels: [], files: ['apps/web/src/a.tsx'], peNotes: 0, main: { failing: [], pending: false }, reviews: { spec: pass, ui: pass, code: pass }, ...o,
+  });
+  it('labels a ready PR, payment code included', () => {
+    expect(l().merge).toBe(true);
+    expect(l({ files: ['apps/api/src/shop_api/modules/payments/router.py'] }).merge).toBe(true);
+  });
+  it.each([
+    ['a missing review', { reviews: { spec: pass, code: pass } }],
+    ['a failed review', { reviews: { spec: pass, ui: { ...pass, verdict: 'fail' }, code: pass } }],
+    ['a pass on an older commit', { reviews: { spec: { ...pass, sha: 'h0' }, ui: pass, code: pass } }],
+    ['a pass given without a run', { reviews: { spec: pass, ui: { ...pass, kept: 'this PR changes no screen files' }, code: pass } }],
+    ['a new commit since the reviews', { headSha: 'h2' }],
+    ['red CI', { ci: { ok: false, failing: ['web'] } }],
+    ['CI still running', { ci: null }],
+    ['a conflict', { conflict: true }],
+    ['a hold', { labels: ['mc:hold'] }],
+    ['a PR the queue took out', { labels: ['dequeued'] }],
+    ['an unhandled comment', { peNotes: 1 }],
+    ['an open question', { openQuestion: true }],
+    ['a migration', { files: ['apps/api/alembic/versions/2026_x.py'] }],
+    ['a red base branch', { main: { failing: ['ci-ok'], pending: false } }],
+  ])('leaves a PR with %s', (_, o) => { expect(l(o as Parameters<typeof l>[0]).merge).toBe(false); });
 });

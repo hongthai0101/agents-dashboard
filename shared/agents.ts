@@ -4,6 +4,8 @@
  * orchestrator (on an agent host) never need to reach each other directly.
  *
  *   mc:queued                       the maintainer asked for this issue to be worked on (Send to Claude)
+ *   mc:queued:<name>                the same, but only for the host started with --queue <name>
+ *   mc:host:<name or tag>           only that host, or hosts with that tag, may start it (hosts.ts)
  *   agent:<name>                    an agent has claimed it (written by the repo's own start script)
  *   agent-state:<state>             what that agent is doing now (AgentState)
  *   review:<kind>:<verdict>         the latest verdict of each fresh reviewer (spec, ui, code)
@@ -14,6 +16,8 @@
  *   mc:effort:<level>               this issue's agents use that effort level instead of the repo's "effort"
  */
 import type { RawIssue } from './types';
+import { mergeUsage, type UsageSummary } from './usage';
+import { parseQuestion, type QuestionKind } from './question';
 
 /** How agents and comments refer to the person who owns the backlog when no ownerName is configured. */
 export const DEFAULT_OWNER_NAME = 'the maintainer';
@@ -30,6 +34,12 @@ export const owners = (): string => (/s$/i.test(ownerName) ? `${ownerName}'` : `
 export const Owners = (): string => { const o = owners(); return o.charAt(0).toUpperCase() + o.slice(1); };
 
 export const QUEUED_LABEL = 'mc:queued';
+/** The label a host reads its issues from: the shared queue, or with --queue <name> a queue of its own that no other host reads. */
+export const queueLabel = (name?: string) => name ? `${QUEUED_LABEL}:${name}` : QUEUED_LABEL;
+/** Whether a label queues an issue, in the shared queue or in a host's own. */
+export const isQueueLabel = (label: string) => label === QUEUED_LABEL || label.startsWith(QUEUED_LABEL + ':');
+/** A queue name that fits in a label (GitHub allows 50 characters). */
+export const isQueueName = (name: string | undefined) => !!name && /^[a-z0-9][a-z0-9-]{0,29}$/.test(name);
 
 /** Per-issue overrides of the repo's agents.model and agents.effort, as issue labels. */
 export const MODEL_LABEL = 'mc:model:';
@@ -58,6 +68,8 @@ export function runSettingLabels(o: { model?: unknown; effort?: unknown }): stri
 export const STATUS_LABEL = 'mc:orchestrator';
 /** The one PR, across all hosts, whose agent may fix it now (the repair queue's lock). */
 export const REPAIR_LABEL = 'mc:repairing';
+/** On an issue: the maintainer paused it. A run on it ends when its agent stops, freeing its slot; its branch and PR stay. */
+export const PAUSED_LABEL = 'mc:paused';
 /** The backlog groomer's next-to-start picks: `next:1` … `next:5`. */
 export const NEXT_LABEL_PREFIX = 'next:';
 
@@ -92,12 +104,33 @@ export const isAgentState = (s: string): s is AgentState => s in AGENT_STATES;
 export interface AgentsConfig {
   /** How agents and comments refer to the person who owns the backlog; default 'the maintainer'. */
   ownerName?: string;
+  /** Logins whose comments count although they can't write to the repository (a product manager with read access, say). */
+  trustedCommenters?: string[];
+  /** Tell issue owners in Slack what waits for them, and take their answers there (docs/SLACK.md). Off when unset. */
+  slack?: SlackConfig;
   /** Show Send to Claude in Mission Control. */
   dispatch: boolean;
   /** Agents each orchestrator host runs at once (a host can override it with --max-parallel). */
   maxParallel?: number;
+  /**
+   * Whose issues each host works on (orchestrator/scope.ts): "all" (default), "mine" (issues the host's gh account
+   * opened, or that carry its mc:owner:<login> label) or a comma list of GitHub logins. A host's --issues flag wins.
+   */
+  issueScope?: string;
+  /** Agent slots per host name (as in its heartbeat), overriding maxParallel and the host's --max-parallel; 0 starts nothing there. Read every check, so no restart is needed. */
+  hostMaxParallel?: Record<string, number>;
+  /** What each host is, by the name in its heartbeat: tags for assigning issues (mc:host:<tag>), and its agent slots (wins over hostMaxParallel). */
+  hosts?: Record<string, { tags?: string[]; maxParallel?: number }>;
+  /** Issues with this label start only on that host, or on hosts with that tag, unless the issue has its own mc:host: label (hosts.ts). */
+  assign?: { label: string; host: string }[];
+  /** Minutes an issue waits for its machine while that is offline, before any host may take it. Default: it waits. */
+  assignFallbackMinutes?: number;
   /** Most runs at once on one host, waiting ones included: each keeps a worktree, and the start command has a limit (a typical start script allows 9). */
   maxWorktrees?: number;
+  /** Failing PRs fixed at once across all hosts (the repair queue's lanes). Never two on the same files. Default 1. */
+  repairLanes?: number;
+  /** Minutes a PR may hold a repair lane while its agent isn't fixing (in review, waiting) before it gives the lane back. Default: no limit. */
+  repairMaxMinutes?: number;
   /** Claude Code effort for every author, reviewer and scribe run: low, medium, high, xhigh or max. Default high. */
   effort?: string;
   /** Claude model for every author, reviewer and scribe run, such as claude-opus-5-5. Default: Claude Code's own default. */
@@ -110,22 +143,73 @@ export interface AgentsConfig {
   maxFixRounds?: number;
   /** Minutes without agent output before an agent counts as stalled. */
   stallMinutes?: number;
+  /** Minutes without agent output before its session is stopped as hung, so its PR moves on (default 60, 0 = never). */
+  hungMinutes?: number;
   reviewers?: Partial<Record<ReviewKind, ReviewerConfig>>;
+  /** false: all three reviewers run on every new commit again. Default: only the reviewers a commit needs (reviewsToRun). */
+  fewerReviews?: boolean;
+  /** false: review only the PRs this orchestrator's own agents opened. Default: every open PR gets the three reviewers and the `mission-control/reviews` status. */
+  reviewEveryPr?: boolean;
+  /** PRs from elsewhere that one host reviews at once (default 2, at most 4). */
+  reviewParallel?: number;
   /** Loop railguards: Claude runs per issue before it stops for the maintainer (default 30), review rounds per head commit (2), runs per host per hour (60). */
   budget?: { maxRunsPerIssue?: number; maxReviewsPerCommit?: number; maxRunsPerHour?: number };
   /** Where the maintainer's decisions are recorded; the orchestrator gives it to every agent and appends new ones by PR. */
   decisionsFile?: string;
+  /** Record the maintainer's comments as new rows in `decisionsFile` through a "Record decisions" PR (default true). When false, agents still read the comments and the file, but nothing is appended. */
+  recordDecisions?: boolean;
+  /**
+   * When the maintainer hasn't answered an agent-question after `minutes`, the agent goes ahead with its own recommendation
+   *. Never for a question or issue that matches `protect` (case-insensitive words or phrases) or carries a
+   * label in `protectLabels`: those still wait. Off when unset.
+   */
+  autoProceed?: { minutes: number; protect?: string[]; /** Added to the list (`protect` replaces it). */ protectAlso?: string[]; protectLabels?: string[] };
+  /**
+   * The code-graph trial: when true, every other issue's runs go without the code graph
+   * (`graphTrialEnv`=off, by default MC_CODE_GRAPH=off), so Mission Control can compare tokens with and without it. Off by default.
+   */
+  graphTrial?: boolean;
+  graphTrialEnv?: string;
+  /** More globs whose files are screens, for the UI reviewer (built in: UI file types and folders such as web/ and ui/). */
+  uiPaths?: string[];
+  /** Port variables written to `.worktree.env` for reviews of PRs no agent here wrote: name → base port (the slot adds 100 each). */
+  reviewPorts?: Record<string, number>;
   /**
    * The orchestrator fixes on its own: a red default branch (a fixer agent opens a PR), and checks that fail on a PR
    * but pass on the default branch (one re-run, then an issue to stabilize a check that keeps flaking). Both default on.
    */
-  autopilot?: { mainFix?: boolean; flaky?: boolean; mainGraceMinutes?: number };
+  autopilot?: { mainFix?: boolean; flaky?: boolean; mainGraceMinutes?: number; /** Re-run a red default branch's failed required jobs once before it counts as red (default on). */ mainRerun?: boolean };
+  /**
+   * When a host has idle agent slots and nothing ready in its queue, queue the best ready issues on its own (the same
+   * ones the repo's next.sh offers: unclaimed, unassigned, no open blockers or sub-issues). `excludeLabels` keeps issues
+   * out (for example a paused module); `milestones` limits it to milestones whose title starts with one of these. Off by default.
+   */
+  autoDispatch?: { enabled?: boolean; excludeLabels?: string[]; milestones?: string[] };
   /** Merge PRs that meet every safeguard without the maintainer, except those touching protected paths. Off by default. */
-  autoMerge?: { enabled?: boolean; protect?: string[] };
+  autoMerge?: { enabled?: boolean; protect?: string[]; allow?: string[]; /** Add ready PRs to GitHub's merge queue instead of merging them. */ queue?: boolean };
+}
+/** agents.slack: who gets a direct message, and when. The tokens are in each host's environment, never here. */
+export interface SlackConfig {
+  /** Login on the code host → Slack member ID. */
+  users: Record<string, string>;
+  /** Login → logins who are told too and may answer for them. */
+  deputies?: Record<string, string[]>;
+  /** The login that hears about issues whose owner has no entry in `users`. Default: nobody. */
+  fallback?: string;
+  /** Minutes a routine question leaves the Cockpit before it goes to Slack (default 15). */
+  routineAfterMinutes?: number;
+  /** Hours until the first reminder, and between later ones (default [4, 24]; 0 turns one off). */
+  remindHours?: number[];
+  /** "off": don't tell the owner what the Cockpit or an agent settled for them. Default "message". */
+  settled?: 'message' | 'off';
+  /** "link": send only the issue's title and link, never the question. Default "full". */
+  detail?: 'full' | 'link';
 }
 export interface ReviewerConfig {
   /** Files the reviewer reads as the source of truth (globs allowed). */
   sources: string[];
+  /** Skills this reviewer must run, such as security-review. Its pass counts only when its log shows each one ran (orchestrator/skills.ts). */
+  skills?: string[];
   /** Extra instructions, such as how to start the app for screenshots. */
   instructions?: string;
   claudeArgs?: string[];
@@ -140,7 +224,7 @@ export interface AgentInfo {
 
 /** Read an issue's agent labels. */
 export function agentInfo(labels: string[]): AgentInfo {
-  const info: AgentInfo = { name: null, queued: labels.includes(QUEUED_LABEL), state: null, reviews: {} };
+  const info: AgentInfo = { name: null, queued: labels.some(isQueueLabel), state: null, reviews: {} };
   for (const l of labels) {
     if (l.startsWith('agent:')) info.name = l.slice(6);
     else if (l.startsWith('agent-state:')) { const s = l.slice(12); if (isAgentState(s)) info.state = s; }
@@ -179,8 +263,17 @@ export interface OrchestratorStatus {
   restartable?: boolean;
   /** The maintainer put this host's starts on hold: queued issues wait. */
   startsOnHold?: boolean;
+  /** Whose issues this host works on, when not every issue (agents.issueScope or --issues), e.g. "issues of alice". */
+  scope?: string;
+  /** The logins behind `scope`, this host's tags, its own queue (--queue), and that it reads mc:host: labels (hosts.ts). */
+  scopeLogins?: string[];
+  tags?: string[];
+  ownQueue?: string;
+  assigns?: boolean;
+  /** Tokens and cost of this host's (or, merged, every host's) finished Claude runs, per day and per issue key. */
+  usage?: UsageSummary;
   /** Set by mergeStatuses when several hosts share the pool (a laptop and a cloud VM, say). */
-  hosts?: { host: string; at: string; online: boolean; agents: number; maxParallel: number; issue?: number; restartable?: boolean }[];
+  hosts?: { host: string; at: string; online: boolean; agents: number; maxParallel: number; issue?: number; restartable?: boolean; scope?: string; scopeLogins?: string[]; tags?: string[]; ownQueue?: string; assigns?: boolean }[];
 }
 const MARK = 'mc-status';
 export function encodeStatus(s: OrchestratorStatus, human: string): string {
@@ -206,25 +299,44 @@ export function mergeStatuses(list: OrchestratorStatus[], now = Date.now()): Orc
   if (!list.length) return null;
   if (list.length === 1) return list[0];
   const sorted = [...list].sort((a, b) => b.at.localeCompare(a.at));
-  const hosts = sorted.map((s) => ({ host: s.host, at: s.at, online: isOnline(s, now), agents: s.agents.length, maxParallel: s.maxParallel, issue: s.issue, restartable: s.restartable }));
+  const hosts = sorted.map((s) => ({ host: s.host, at: s.at, online: isOnline(s, now), agents: s.agents.length, maxParallel: s.maxParallel, issue: s.issue, restartable: s.restartable, ...(s.scope ? { scope: s.scope } : {}),
+    ...(s.scopeLogins ? { scopeLogins: s.scopeLogins } : {}), ...(s.tags ? { tags: s.tags } : {}), ...(s.ownQueue ? { ownQueue: s.ownQueue } : {}), ...(s.assigns ? { assigns: true } : {}) }));
   const live = sorted.filter((s) => isOnline(s, now));
   const agents = sorted.flatMap((s) => s.agents.map((a) => ({ ...a, host: s.host })));
   const running = new Set(agents.map((a) => a.issue));
   const queue = [...new Map(sorted.flatMap((s) => s.queue).filter((q) => !running.has(q.issue)).map((q) => [q.issue, q])).values()];
+  const usage = mergeUsage(sorted.map((s) => s.usage));
   const log = sorted.flatMap((s) => s.log.map((l) => ({ ...l, host: s.host }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 25);
   return {
     host: (live.length ? live : sorted).map((s) => s.host).join(' + '), at: sorted[0].at,
     intervalSeconds: Math.max(...(live.length ? live : sorted).map((s) => s.intervalSeconds)),
     maxParallel: live.reduce((n, s) => n + s.maxParallel, 0), agents, queue, log, hosts,
+    ...(usage ? { usage } : {}),
   };
 }
 
 /* ---------- the agent's side of the issue conversation ---------- */
 
-export interface ThreadComment { body: string; created_at: string; html_url?: string; user?: { type?: string } }
-export interface ThreadEntry { kind: 'log' | 'question' | 'reply' | 'orchestrator' | 'owner'; body: string; at: string; url?: string }
+export interface ThreadComment { id?: number; body: string; created_at: string; html_url?: string; user?: { type?: string } }
+export interface ThreadEntry {
+  kind: 'log' | 'question' | 'reply' | 'orchestrator' | 'owner'; body: string; at: string; url?: string;
+  /** The comment's id. */
+  id?: number;
+  /** For a question: what kind it is (question.ts). */
+  question?: { kind: QuestionKind | null; options: string[]; recommended: number | null };
+}
 const MC = '<!-- mc -->';
 const OTHER_AGENT = /^agent-(claim|release|request):/;
+
+/**
+ * For the dashboard: leave out GitHub comments by people who don't belong to the repository, which the orchestrator ignores
+ * too (orchestrator/trust.ts, which asks for the exact permission). A comment without an association (GitLab) is kept.
+ */
+export function insiderComments<T extends { user?: { type?: string; login?: string }; author_association?: string }>(cs: T[], extra: string[] = []): T[] {
+  const also = extra.map((x) => x.trim().replace(/^@/, '').toLowerCase());
+  return cs.filter((c) => !c.author_association || c.user?.type === 'Bot' || ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(c.author_association)
+    || also.includes(c.user?.login?.toLowerCase() ?? ''));
+}
 
 /** Sort an issue's comments into the agent's worklog, its questions, the maintainer's replies and orchestrator notes. */
 export function agentThread(cs: ThreadComment[]): { question: ThreadEntry | null; entries: ThreadEntry[] } {
@@ -233,10 +345,15 @@ export function agentThread(cs: ThreadComment[]): { question: ThreadEntry | null
   for (const c of [...cs].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const marked = c.body.includes(MC);
     const body = c.body.replace(MC, '').trim();
-    const e = (kind: ThreadEntry['kind'], text: string): ThreadEntry => ({ kind, body: text.trim().slice(0, 4_000), at: c.created_at, url: c.html_url });
-    if (body.startsWith('agent-question:')) { question = e('question', body.slice(15)); entries.push(question); }
+    const e = (kind: ThreadEntry['kind'], text: string): ThreadEntry => ({ kind, body: text.trim().slice(0, 4_000), at: c.created_at, url: c.html_url, ...(c.id !== undefined ? { id: c.id } : {}) });
+    if (body.startsWith('agent-question:')) {
+      const { text, ...q } = parseQuestion(body.slice(15));
+      question = { ...e('question', text), question: q };
+      entries.push(question);
+    }
     else if (body.startsWith('agent-log:')) entries.push(e('log', body.slice(10)));
     else if (body.startsWith('agent-reply:')) entries.push(e('reply', body.slice(12)));
+    else if (body.startsWith('agent-proceed:')) { entries.push(e('orchestrator', body.slice(14))); question = null; } // the standing rule answered it
     else if (marked) entries.push(e('orchestrator', body));
     else if (OTHER_AGENT.test(body) || c.user?.type === 'Bot') continue;
     else { entries.push(e('owner', body)); question = null; } // the maintainer's own comment answers the open question

@@ -22,6 +22,8 @@ describe('resolveStatus (derived)', () => {
   it('review for an open PR', () => expect(resolveStatus(issue({ pull_request: { number: 2, state: 'open', merged: false, additions: 1, deletions: 0 } }), acmeCfg)).toBe('pr'));
   it('done for a merged PR', () => expect(resolveStatus(issue({ pull_request: { number: 2, state: 'closed', merged: true, additions: 1, deletions: 0 } }), acmeCfg)).toBe('merged'));
   it('done for an issue closed as completed', () => expect(resolveStatus(issue({ state: 'closed', stateReason: 'completed' }), acmeCfg)).toBe('merged'));
+  // closed as completed, its only linked PR closed without merging. It is still done.
+  it('done for an issue closed as completed whose linked PR was closed unmerged', () => expect(resolveStatus(issue({ state: 'closed', stateReason: 'completed', assignees: [{ login: 'pe' }], pull_request: { number: 2, state: 'closed', merged: false, additions: 1, deletions: 0 } }), acmeCfg)).toBe('merged'));
 });
 
 describe('resolveStatus (project field)', () => {
@@ -119,6 +121,8 @@ describe('agents protocol', () => {
     expect(agentInfo(['agent:dev-mac-1', 'agent-state:reviewing', 'review:spec:pass', 'review:ui:fail', 'review:code:running', 'module:pay']))
       .toEqual({ name: 'dev-mac-1', queued: false, state: 'reviewing', reviews: { spec: 'pass', ui: 'fail', code: 'running' } });
     expect(agentInfo(['mc:queued']).queued).toBe(true);
+    expect(agentInfo(['mc:queued:dana']).queued).toBe(true);
+    expect(agentInfo(['mc:queuedish']).queued).toBe(false);
     expect(agentInfo(['agent-state:bogus']).state).toBeNull();
   });
   it('decides who can be sent to Claude', () => {
