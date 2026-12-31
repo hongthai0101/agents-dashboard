@@ -15,7 +15,7 @@ you set it up. Without it nothing is lost: questions are on the issue, in Missio
 | Nothing happened for 4 hours, then every 24 | A reminder |
 
 **How an answer travels.** Press a button, or reply in the message's thread. The host posts it on the issue as
-"Decided by the owner (dana, in Slack)", and the agent goes on at the next check. GitHub stays the record, so the answer is a
+"Decided by the owner (dana, in Slack)", and the agent goes on at the next check. The issue stays the record, so the answer is a
 decision like any other comment, and a question answered elsewhere loses its buttons in Slack.
 
 **Who can answer:** the issue's owner (its `mc:owner:` label, else whoever opened it) and the deputies they have in the config,

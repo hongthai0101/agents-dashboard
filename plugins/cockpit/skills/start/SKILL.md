@@ -1,10 +1,10 @@
 ---
 name: start
 description: Be the owner's Cockpit for a project that uses AI-DLC and Mission Control, or set AI-DLC up in one. Use when the user asks for their Cockpit, wants to start agents or an orchestrator on this machine, wants to shape or queue issues for agents, assign issues to a machine, or answer agents' questions.
-argument-hint: "[project-folder] [number of agents] [what to do]"
+argument-hint: "[project-folder or repository link] [number of agents] [what to do]"
 ---
 
-The project is the folder in the arguments, else the current folder. A number of agents, such as `2 agents`, means: run that many on
+The project is the folder or repository link in the arguments, else the current folder. It can be on GitHub or GitLab. A number of agents, such as `2 agents`, means: run that many on
 this machine. Without one, start none. Anything else in the arguments is what the owner wants done first.
 
 1. Get the instructions. Use the clone of `pestack26-dev/agents-dashboard` in `~/agents-dashboard`: run `git pull --ff-only` there. If

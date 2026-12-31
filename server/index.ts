@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { basicAuth } from 'hono/basic-auth';
@@ -56,7 +56,6 @@ const CACHE_BUCKET = process.env.MC_CACHE_BUCKET?.trim() || '';
 const snapshots: SnapshotStore | null = CACHE_BUCKET ? s3Store(CACHE_BUCKET) : null;
 const SNAPSHOT_EVERY_MS = 5 * 60_000;
 const savedAt = new Map<string, number>();
-const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
 const app = new Hono();
 
@@ -92,6 +91,14 @@ const HOSTS: Record<ForgeKind, Host> = {
     addLabels: gitlab.addLabels, fetchComments: gitlab.fetchComments, addComment: gitlab.addComment, fetchStatusBodies: gitlab.fetchStatusBodies,
   },
 };
+/**
+ * The repository a request names, or null. A GitLab subgroup's slashes travel as `~` (src/api.ts), which no project path
+ * contains and no proxy rewrites. `gitlab:` in front names a project that isn't in MC_REPOS, for Detect.
+ */
+function repoOf(c: Context): { kind: ForgeKind; repo: string } | null {
+  const ref = `${c.req.param('owner')}/${(c.req.param('name') ?? '').replaceAll('~', '/')}`;
+  return parseRepoRef(KINDS.get(ref) === 'gitlab' ? `gitlab:${ref}` : ref);
+}
 const host = (repo: string): Host => HOSTS[KINDS.get(repo) ?? 'github'];
 /** Whether any configured repository can be read (a GitHub token, or GitLab credentials). */
 const anyReady = async () => !!TOKEN || (CONFIGURED.some((r) => r.kind === 'gitlab') && await gitlab.gitlabReady());
@@ -128,8 +135,8 @@ app.get('/api/repos', async (c) => {
 });
 
 app.get('/api/repos/:owner/:name', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
-  if (!REPO_RE.test(repo)) return c.json({ error: 'Use owner/name.' }, 400);
+  const repo = repoOf(c)?.repo;
+  if (!repo) return c.json({ error: 'Use owner/name, or gitlab:group/project.' }, 400);
   try {
     const { payload, tag } = await loadRepo(repo, c.req.query('fresh') === '1');
     // The browser keeps its copy and asks whether it is still right: an unchanged backlog is not sent again.
@@ -142,9 +149,9 @@ app.get('/api/repos/:owner/:name', async (c) => {
 
 /** One issue's text: the list leaves the texts out. */
 app.get('/api/repos/:owner/:name/issues/:number/text', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+  const repo = repoOf(c)?.repo;
   const number = Number(c.req.param('number'));
-  if (!REPO_RE.test(repo) || !Number.isInteger(number) || number < 1) return c.json({ error: 'Bad request.' }, 400);
+  if (!repo || !Number.isInteger(number) || number < 1) return c.json({ error: 'Bad request.' }, 400);
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
@@ -159,8 +166,8 @@ app.get('/api/repos/:owner/:name/issues/:number/text', async (c) => {
 
 /** Issues whose text contains the words searched for. Titles and labels are searched in the browser. */
 app.get('/api/repos/:owner/:name/search', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
-  if (!REPO_RE.test(repo)) return c.json({ error: 'Use owner/name.' }, 400);
+  const repo = repoOf(c)?.repo;
+  if (!repo) return c.json({ error: 'Use owner/name, or gitlab:group/project.' }, 400);
   try {
     if (!issueSync.has(repo)) await loadRepo(repo);
     return c.json({ issues: searchTexts(issueSync.known(repo)?.issues ?? [], (c.req.query('q') ?? '').slice(0, 200)) });
@@ -171,8 +178,8 @@ app.get('/api/repos/:owner/:name/search', async (c) => {
 
 /** How long CI checks take, pass rates and merged PRs over the last 14 days. `read` < `total` means: ask again for more. */
 app.get('/api/repos/:owner/:name/speed', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
-  if (!REPO_RE.test(repo)) return c.json({ error: 'Use owner/name.' }, 400);
+  const repo = repoOf(c)?.repo;
+  if (!repo) return c.json({ error: 'Use owner/name, or gitlab:group/project.' }, 400);
   try {
     const h = host(repo);
     if (h.kind !== 'github') return c.json({ error: 'Release speed is available for GitHub repositories only.' }, 501);
@@ -191,10 +198,11 @@ app.get('/api/repos/:owner/:name/speed', async (c) => {
 
 /** Suggest a config for any repo (used by the setup view). */
 app.get('/api/detect/:owner/:name', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
-  if (!REPO_RE.test(repo)) return c.json({ error: 'Use owner/name.' }, 400);
+  const ref = repoOf(c);
+  if (!ref) return c.json({ error: 'Use owner/name, or gitlab:group/project.' }, 400);
   try {
-    const h = host(repo);
+    const { repo, kind } = ref;
+    const h = HOSTS[kind];
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
     // What a few seconds of reading gives is enough to suggest a config from.
     if (snapshots && !issueSync.has(repo)) await restoreSnapshot(repo, snapshots);
@@ -209,9 +217,9 @@ app.get('/api/detect/:owner/:name', async (c) => {
 
 /** Whether one issue can go to an agent now: its open blockers and sub-issues, read live from GitHub. */
 app.get('/api/repos/:owner/:name/issues/:number/readiness', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+  const repo = repoOf(c)?.repo;
   const number = Number(c.req.param('number'));
-  if (!REPO_RE.test(repo) || !Number.isInteger(number)) return c.json({ error: 'Bad request.' }, 400);
+  if (!repo || !Number.isInteger(number)) return c.json({ error: 'Bad request.' }, 400);
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
@@ -225,7 +233,7 @@ app.get('/api/repos/:owner/:name/issues/:number/readiness', async (c) => {
 
 /** Queue issues for the orchestrator: label mc:queued plus an agent-request comment on each. */
 app.post('/api/repos/:owner/:name/dispatch', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+  const repo = repoOf(c)?.repo;
   // JSON only: a cross-site form can't send this content type without a CORS preflight, which we never allow.
   if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'Send JSON.' }, 415);
   const body = (await c.req.json().catch(() => ({}))) as { issues?: unknown; note?: unknown; model?: unknown; effort?: unknown; host?: unknown };
@@ -235,7 +243,7 @@ app.post('/api/repos/:owner/:name/dispatch', async (c) => {
   // The machine that should build them: a host or a tag, sent as mc:host:*. Unlike a model, a bad one is an error, not dropped.
   const target = body.host === undefined || body.host === '' ? null : body.host;
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 2000) : '';
-  if (!REPO_RE.test(repo) || !issues.length || issues.length > 25) return c.json({ error: 'Send between 1 and 25 issue numbers.' }, 400);
+  if (!repo || !issues.length || issues.length > 25) return c.json({ error: 'Send between 1 and 25 issue numbers.' }, 400);
   if (target !== null && !isHostTarget(target)) return c.json({ error: 'A host or tag has letters, digits, dots, dashes and underscores, at most 42.' }, 400);
   try {
     const h = host(repo);
@@ -275,9 +283,9 @@ app.post('/api/repos/:owner/:name/dispatch', async (c) => {
 
 /** The agent's worklog and open question on an issue, with the maintainer's replies. */
 app.get('/api/repos/:owner/:name/issues/:number/agent', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+  const repo = repoOf(c)?.repo;
   const number = Number(c.req.param('number'));
-  if (!REPO_RE.test(repo) || !Number.isInteger(number)) return c.json({ error: 'Bad request.' }, 400);
+  if (!repo || !Number.isInteger(number)) return c.json({ error: 'Bad request.' }, 400);
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
@@ -290,12 +298,12 @@ app.get('/api/repos/:owner/:name/issues/:number/agent', async (c) => {
 
 /** The maintainer answers the agent: a plain comment on the issue, which the orchestrator passes to the agent and records as a decision. */
 app.post('/api/repos/:owner/:name/issues/:number/reply', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+  const repo = repoOf(c)?.repo;
   const number = Number(c.req.param('number'));
   if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'Send JSON.' }, 415);
   const body = (await c.req.json().catch(() => ({}))) as { body?: unknown };
   const text = typeof body.body === 'string' ? body.body.trim() : '';
-  if (!REPO_RE.test(repo) || !Number.isInteger(number) || !text || text.length > 8_000) return c.json({ error: 'Write an answer (up to 8,000 characters).' }, 400);
+  if (!repo || !Number.isInteger(number) || !text || text.length > 8_000) return c.json({ error: 'Write an answer (up to 8,000 characters).' }, 400);
   if (/^agent-[a-z]+:/.test(text) || text.includes('<!-- mc -->')) return c.json({ error: "Answers can't start with an agent- prefix." }, 400);
   try {
     const h = host(repo);
@@ -316,8 +324,8 @@ const statuses = async (h: Host, repo: string): Promise<OrchestratorStatus[]> =>
 
 /** The orchestrators' latest heartbeats (agents, queue, recent log), merged over every host. */
 app.get('/api/repos/:owner/:name/orchestrator', async (c) => {
-  const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
-  if (!REPO_RE.test(repo)) return c.json({ error: 'Use owner/name.' }, 400);
+  const repo = repoOf(c)?.repo;
+  if (!repo) return c.json({ error: 'Use owner/name, or gitlab:group/project.' }, 400);
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ status: null, online: false });

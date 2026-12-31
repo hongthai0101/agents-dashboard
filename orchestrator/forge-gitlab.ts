@@ -7,6 +7,7 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { glCanWrite } from '../shared/forge';
 import { closingPr } from './plan';
 import { mergeBaseLocally } from './forge-util';
 import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail, type OpenPull } from './forge';
@@ -75,10 +76,6 @@ export function glNotes(notes: GlNote[], webUrl: string): ForgeComment[] {
     user: { type: 'User', ...(n.author?.username ? { login: n.author.username } : {}) },
   }));
 }
-
-/** Whether a project's member list gives this username Developer access or more. */
-export const glCanWrite = (members: { username: string; access_level: number }[], login: string): boolean =>
-  members.some((m) => m.username.toLowerCase() === login.toLowerCase() && m.access_level >= 30);
 
 /** The check a commit gets when its project runs no CI at all, so the planner doesn't wait for a pipeline that never comes. */
 export const NO_CI: CheckRun = { id: 0, name: 'no CI configured', status: 'completed', conclusion: 'success' };

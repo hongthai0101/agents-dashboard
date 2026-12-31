@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { trustedForge } from './trust';
-import { glCanWrite } from './forge-gitlab';
+import { glCanWrite } from '../shared/forge';
 import { insiderComments } from '../shared/agents';
 import type { ForgeComment } from './forge';
 

@@ -166,7 +166,7 @@ export function detectConfig(repo: string, raws: RawIssue[]): RepoConfig {
   ];
   const primary = labelDims[0]?.id ?? 'milestone';
   return {
-    repo, name: repo.split('/')[1], itemNoun: keyed ? 'Feature' : 'Issue',
+    repo, name: repo.split('/').pop()!, itemNoun: keyed ? 'Feature' : 'Issue',
     key: { pattern: keyed ? '^([A-Z]{2,5}-\\d+):\\s*' : null },
     statusSource: hasProject ? 'project:Status' : 'derived',
     statuses, dimensions, primary, priority: priorityDim.length ? 'priority' : null,

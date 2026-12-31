@@ -12,6 +12,17 @@ Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to 
 
 Start with 2 agents: each needs memory, and they share your Claude plan's limits. Leave out "with … on this machine" to run none here.
 
+**A product owner** who wants to add or shape issues needs no agents on their machine:
+
+```
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md for <project-folder>. Be my Cockpit. I want to add this to the backlog: <idea>
+```
+
+Claude talks the idea through, shows the finished issue, and creates it after a yes. It waits in the backlog until they say to queue it.
+They need Claude Code and an account that can write to the repository. A link to the repository works in place of the folder.
+
+GitHub and GitLab projects both work, with the same prompts.
+
 Use the same prompt every time you come back, and on each teammate's machine. Once a project is set up, it only makes sure that this
 machine runs that many agents, then goes to the Cockpit. To type less, install it as a skill with
 `/plugin install cockpit --marketplace pestack26-dev/agents-dashboard`, then use `/cockpit:start 2 agents`.
@@ -19,22 +30,26 @@ machine runs that many agents, then goes to the Cockpit. To type less, install i
 **Claude: your steps are in [Set it up](#set-it-up-steps-for-claude).** The rest of this page explains the process to people.
 
 > **Status: new.** Every part described here is built ([list](#what-is-built)), and tested mostly against stand-ins for
-> GitHub, Slack and Claude. No team has run all of it end to end yet, so start with one owner and one small feature.
+> GitHub, GitLab, Slack and Claude. No team has run all of it end to end yet, so start with one owner and one small feature.
 >
 > "AI-DLC" is also the name of a method published by AWS. This document is Mission Control's own process, not that one.
 
 ## Set it up: steps for Claude
 
-You were given this page and a project folder. Do these in order. Ask before every step that writes to GitHub or changes the
+You were given this page and a project folder, or a link to a repository. **On GitLab,** wherever a step or another page says `gh`,
+use [its `glab` form](docs/GITLAB.md#commands-for-claude). The rest is the same. Do these in order. Ask before every step that writes to the repository or changes the
 machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
 
 1. **Get this repository and read it from disk,** because a web fetch may shorten pages. Use the clone in `~/agents-dashboard` if
    there is one (`git pull --ff-only`), otherwise
    `git clone https://github.com/pestack26-dev/agents-dashboard ~/agents-dashboard`. Then run `npm install` there.
-2. **Look at the project.** Its folder needs a GitHub remote, and `gh auth status` must show an account that can write to it. If
-   either is missing, say what to do and stop.
-3. **Is it set up already?** It is if the default branch has `.github/control-center.json` with `agents.dispatch: true` and an open
+2. **Look at the project.** If you got a link and there is no local copy, say where you will clone it, then do. The folder's origin
+   remote must be on GitHub or GitLab, and `gh auth status` or `glab auth status` must show an account that can write to it. If either is
+   missing, say what to do and stop.
+3. **Is it set up already?** It is if the default branch has `.github/control-center.json` (GitLab: `.gitlab/control-center.json`) with `agents.dispatch: true` and an open
    issue has the label `mc:orchestrator`. Then do step 6 if the owner asked for agents on this machine, and skip to step 9.
+   **If it isn't, and they only want to add or shape issues,** also go to step 9: that needs no setup. Tell them that no agent picks
+   issues up until an engineer has set the project up.
 4. **Ask everything at once,** with your recommendation for each:
    - Where do agents run, and how many at once? (This machine, 2.) Don't ask if the prompt says it.
    - May the Cockpit settle routine questions itself? (Yes. Scope, protected topics and access always wait for the owner.)
@@ -82,9 +97,9 @@ Report what you set up, what you checked, and what is left.
  6 Release   a person approves production ◀───┘
 ```
 
-GitHub is the only thing in between. Every request, question, answer, verdict and decision is an issue label or comment, so
-any machine can stop without losing state and anyone can see why something happened. (Mission Control also supports GitLab
-today, see [docs/GITLAB.md](docs/GITLAB.md). The new parts below are designed for GitHub first.)
+GitHub or GitLab is the only thing in between. Every request, question, answer, verdict and decision is an issue label or comment, so
+any machine can stop without losing state and anyone can see why something happened. [docs/GITLAB.md](docs/GITLAB.md)
+lists what differs on GitLab.
 
 ## Roles
 
@@ -110,7 +125,7 @@ issue. An issue is **ready** when a stranger could build it from the issue alone
 - [ ] **Out of scope**: what the agent must not add.
 - [ ] The design as files: the HTML and a screenshot of each screen and state, committed to the repository and linked from the
       issue. A Claude Artifact link may be added, but artifacts are private by default, so agents may not be able to open it.
-- [ ] "Blocked by" links, and sub-issues if it is more than one PR of work.
+- [ ] "Blocked by" links (GitLab needs Premium for these), and sub-issues if it is more than one PR of work.
 - [ ] One owner.
 
 The **scope** of an issue is its acceptance criteria and its out-of-scope list. That definition matters below, because scope is
@@ -213,7 +228,7 @@ answer in any of them works. With it, they also reach the owner as a direct mess
  Agent resumes ◀── comment on the issue ◀── the owner presses a button, or replies in the thread
 ```
 
-Scope and access questions are sent at once. A routine one is sent only if the Cockpit hasn't settled it after 15 minutes. GitHub stays
+Scope and access questions are sent at once. A routine one is sent only if the Cockpit hasn't settled it after 15 minutes. The issue stays
 the record: the answer is posted on the issue, and the agent acts on that comment. Setup, settings and who may answer:
 [docs/SLACK.md](docs/SLACK.md).
 
@@ -273,7 +288,7 @@ If the default branch turns red, an agent opens a PR that fixes it, and a person
 
 Merging may deploy to a development environment by itself. **Production needs a person's approval**, and no setting here
 changes that. Mission Control doesn't deploy your project; use your own pipeline with an approval step, such as a GitHub
-environment with required reviewers.
+environment with required reviewers or a GitLab manual job on a protected environment.
 
 ## Use it for your team
 
@@ -288,7 +303,7 @@ Nothing in the process depends on team size. These are starting points:
 | `autoMerge` | Off until you trust it | On, with protected paths | On, with a merge queue |
 
 Every project's settings inherit from [configs/template.json](configs/template.json) and say only what differs
-([docs/CONFIG.md](docs/CONFIG.md)). They live in the project's own repository, in `.github/control-center.json`. A team that needs
+([docs/CONFIG.md](docs/CONFIG.md)). They live in the project's own repository, in `.github/control-center.json` (`.gitlab/` on GitLab). A team that needs
 something no setting covers adds a general setting, never a special case.
 
 **Watch four numbers** to see whether it works: time from queued to merged, how many PRs pass in round 1, how long questions wait
@@ -309,5 +324,6 @@ overruled answers mean too much counts as routine.
 - Assigning issues to machines, by name, tag or rule
 - Required reviewer skills, checked
 - The Cockpit as an installable skill, with a daily digest
+- All of the above on GitHub and on GitLab
 
 Before a whole team switches, try one owner and one feature from idea to merge.

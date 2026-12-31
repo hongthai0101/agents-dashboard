@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { closedIssues, mapIssue } from './gitlab';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { insiderComments } from '../shared/agents';
+import { closedIssues, fetchComments, mapIssue } from './gitlab';
 
 const issue = { iid: 3, title: 'T', description: 'body', state: 'opened' as const, labels: ['area:api'], milestone: null, assignees: [{ username: 'sam' }], user_notes_count: 2, web_url: 'https://gitlab.com/g/p/-/issues/3', created_at: '2026-12-01T00:00:00Z', closed_at: null, updated_at: '2026-12-01T00:00:00Z' };
 const mr = (o: object) => ({ iid: 9, state: 'opened' as const, description: '', source_branch: 'feature', web_url: 'https://gitlab.com/g/p/-/merge_requests/9', created_at: '2026-12-02T00:00:00Z', merged_at: null, ...o });
@@ -20,5 +21,25 @@ describe('GitLab issues for the dashboard', () => {
     const merged = mapIssue({ ...issue, state: 'closed', closed_at: '2026-12-03T00:00:00Z' }, [mr({ iid: 9, state: 'merged', merged_at: '2026-12-03T00:00:00Z', description: 'Closes #3' })]);
     expect(merged).toMatchObject({ state: 'closed', stateReason: 'completed', pull_request: { number: 9, merged: true, state: 'closed' } });
     expect(mapIssue(issue, []).pull_request).toBeNull();
+  });
+});
+
+describe('whose comments the dashboard shows on GitLab', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+  const notes = ['guest', 'dana'].map((username, id) => ({ id, body: `by ${username}`, created_at: '2026-12-01T00:00:00Z', system: false, author: { username } }));
+  const serve = (members: Response) => {
+    vi.stubEnv('GITLAB_TOKEN', 'x');
+    vi.stubGlobal('fetch', async (url: string) => (url.includes('/members/') ? members.clone() : Response.json(url.includes('/notes') ? notes : issue)));
+  };
+  const shown = async (repo: string, extra?: string[]) => insiderComments(await fetchComments(repo, 3), extra).map((c) => c.body);
+
+  it('leaves out people who may not write to the project, unless the config trusts them', async () => {
+    serve(Response.json([{ username: 'dana', access_level: 40 }, { username: 'guest', access_level: 10 }]));
+    expect(await shown('acme/one')).toEqual(['by dana']);
+    expect(await shown('acme/one', ['guest'])).toHaveLength(2);
+  });
+  it('shows every comment when the token may not read the member list', async () => {
+    serve(new Response('{}', { status: 403 }));
+    expect(await shown('acme/two')).toHaveLength(2);
   });
 });
