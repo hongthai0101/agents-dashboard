@@ -27,7 +27,7 @@ export const api = {
   speed: (repo: string) => get<SpeedPayload>(`/api/repos/${path(repo)}/speed`),
   detect: (repo: string) => get<{ config: RepoConfig; issueCount: number }>(`/api/detect/${path(repo)}`),
   readiness: (repo: string, n: number) => get<Readiness>(`/api/repos/${path(repo)}/issues/${n}/readiness`),
-  dispatch: (repo: string, issues: number[], note: string, run: { model?: string; effort?: string } = {}) => post<{ results: DispatchResult[] }>(`/api/repos/${path(repo)}/dispatch`, { issues, note, ...run }),
+  dispatch: (repo: string, issues: number[], note: string, run: { model?: string; effort?: string; host?: string } = {}) => post<{ results: DispatchResult[] }>(`/api/repos/${path(repo)}/dispatch`, { issues, note, ...run }),
   agent: (repo: string, n: number) => get<{ question: ThreadEntry | null; entries: ThreadEntry[] }>(`/api/repos/${path(repo)}/issues/${n}/agent`),
   reply: (repo: string, n: number, body: string) => post<{ ok: true }>(`/api/repos/${path(repo)}/issues/${n}/reply`, { body }),
   orchestrator: (repo: string) => get<{ status: OrchestratorStatus | null; online: boolean }>(`/api/repos/${path(repo)}/orchestrator`),

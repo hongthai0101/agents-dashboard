@@ -158,12 +158,12 @@ export async function fetchRepoConfig(repo: string): Promise<unknown | null> {
 /** An issue plus its open "blocked by" issues (linked issues; GitLab Premium), straight from GitLab. */
 export async function fetchReadiness(repo: string, n: number) {
   const [i, links] = await Promise.all([
-    call<GlIssue & { project_id: number }>('GET', `${proj(repo)}/issues/${n}`),
+    call<GlIssue & { project_id: number; author?: { username: string } }>('GET', `${proj(repo)}/issues/${n}`),
     call<(GlIssue & { link_type?: string; project_id?: number })[]>('GET', `${proj(repo)}/issues/${n}/links`).catch(() => []),
   ]);
   return {
     number: i.iid, title: i.title, state: (i.state === 'opened' ? 'open' : 'closed') as 'open' | 'closed',
-    labels: i.labels.map((name) => ({ name })), assignees: i.assignees.map((a) => ({ login: a.username })),
+    labels: i.labels.map((name) => ({ name })), assignees: i.assignees.map((a) => ({ login: a.username })), user: i.author ? { login: i.author.username } : null,
     openBlockers: links.filter((l) => l.link_type === 'is_blocked_by' && l.state === 'opened' && (l.project_id === undefined || l.project_id === i.project_id)).map((l) => ({ number: l.iid, title: l.title })),
     openSubIssues: 0,
   };

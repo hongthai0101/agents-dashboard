@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildGraph, issueText } from '../shared/adapter';
 import { searchTexts, slim } from './payload';
+import { HOST_LABEL, isHostTarget } from '../shared/hosts';
 import { AGENT_STATES, QUEUED_LABEL, agentInfo, runSettingLabels, dispatchCheck, type AgentState, type OrchestratorStatus } from '../shared/agents';
 import type { RawIssue, RepoConfig, RepoPayload } from '../shared/types';
 
@@ -50,11 +51,11 @@ export function registerDemo(app: Hono, root: string) {
   });
 
   app.post(`/api/repos/${DEMO_REPO}/dispatch`, async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { issues?: number[]; model?: unknown; effort?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { issues?: number[]; model?: unknown; effort?: unknown; host?: unknown };
     const results = (body.issues ?? []).map((n) => {
       const i = byNumber(n);
       if (!i) return { issue: n, queued: false, reason: 'No such issue in the demo.' };
-      for (const name of [QUEUED_LABEL, ...runSettingLabels(body)]) if (!i.labels.some((l) => l.name === name)) i.labels.push({ name });
+      for (const name of [QUEUED_LABEL, ...runSettingLabels(body), ...(isHostTarget(body.host) ? [HOST_LABEL + body.host] : [])]) if (!i.labels.some((l) => l.name === name)) i.labels.push({ name });
       return { issue: n, queued: true, reason: 'Queued (demo: nothing is sent anywhere).' };
     });
     return c.json({ results });
@@ -81,8 +82,13 @@ export function registerDemo(app: Hono, root: string) {
       return [{ issue: i.number, key: keyOf(i), name: a.name, state: a.state as AgentState, round: a.state === 'fixing' ? 2 : 1, pr: i.pull_request?.number ?? null, since: ago(30 + (i.number % 7) * 9) }];
     });
     const queue = issues.filter((i) => i.labels.some((l) => l.name === QUEUED_LABEL)).map((i) => ({ issue: i.number, key: keyOf(i), waitingOn: blockedBy[i.number] ?? [] }));
+    const at = new Date(Math.max(started, Date.now() - 20_000)).toISOString(), slots = config.agents?.maxParallel ?? 4;
     const status: OrchestratorStatus = {
-      host: 'demo-host', at: new Date(Math.max(started, Date.now() - 20_000)).toISOString(), intervalSeconds: 60, maxParallel: config.agents?.maxParallel ?? 4,
+      host: 'demo-host', at, intervalSeconds: 60, maxParallel: slots,
+      hosts: [
+        { host: 'demo-host', at, online: true, agents: agents.length, maxParallel: slots, tags: ['linux', 'server'], assigns: true },
+        { host: 'demo-mac', at: ago(130), online: false, agents: 0, maxParallel: 1, tags: ['macos'], assigns: true },
+      ],
       agents, queue,
       log: [
         { at: ago(3), issue: agents[0]?.issue ?? null, msg: 'author pushed a fix; three fresh reviewers started' },

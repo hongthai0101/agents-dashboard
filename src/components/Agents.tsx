@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { AGENT_STATES, EFFORTS, MODELS, REVIEW_KINDS, issueRunSettings, type ReviewKind, type ThreadEntry, type Verdict } from '../../shared/agents';
+import { AGENT_STATES, EFFORTS, MODELS, REVIEW_KINDS, issueRunSettings, type AgentsConfig, type OrchestratorStatus, type ReviewKind, type ThreadEntry, type Verdict } from '../../shared/agents';
+import { hostChoices, hostLabels, poolHosts, waitingForHost, wantedHosts } from '../../shared/hosts';
 import type { GraphNode } from '../../shared/types';
 import { api, type DispatchResult, type Readiness } from '../api';
 import { focusNode } from '../graph/rig';
@@ -36,12 +37,13 @@ export function AgentSection({ n }: { n: GraphNode }) {
   const [note, setNote] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
+  const [host, setHost] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<DispatchResult | null>(null);
   const can = pickable(n);
 
   useEffect(() => {
-    setReady(null); setErr(null); setConfirm(false); setNote(''); setModel(''); setEffort(''); setSent(null);
+    setReady(null); setErr(null); setConfirm(false); setNote(''); setModel(''); setEffort(''); setHost(''); setSent(null);
     if (!can) return;
     let live = true;
     getReadiness(repo, n.issue, true).then((r) => live && setReady(r)).catch((e) => live && setErr((e as Error).message));
@@ -51,6 +53,7 @@ export function AgentSection({ n }: { n: GraphNode }) {
   if (!g.config.agents?.dispatch) return null;
   const run = orch?.status?.agents.find((a) => a.issue === n.issue);
   const queued = orch?.status?.queue.find((q) => q.issue === n.issue);
+  const away = waitsForHost(n, g.config.agents, orch?.status);
 
   if (n.agent.name || n.agent.state) {
     const st = n.agent.state;
@@ -75,7 +78,7 @@ export function AgentSection({ n }: { n: GraphNode }) {
       <section className="agentbox">
         <div className="eyebrow">Claude agent</div>
         <div className="agentline"><span className="agent-dot" data-state="queued" /><b>Queued</b>
-          <span>{queued?.waitingOn.length ? `waiting on ${queued.waitingOn.map((x) => '#' + x).join(', ')}` : sent?.reason ?? 'starts when a slot is free'}</span></div>
+          <span>{queued?.waitingOn.length ? `waiting on ${queued.waitingOn.map((x) => '#' + x).join(', ')}` : away ?? sent?.reason ?? 'starts when a slot is free'}</span></div>
         <RunSettingsLine labels={n.labels} />
         {!orch?.online && <p className="note amb">No orchestrator is running, so nothing will start yet.</p>}
       </section>
@@ -116,11 +119,11 @@ export function AgentSection({ n }: { n: GraphNode }) {
   const send = async () => {
     setBusy(true); setErr(null);
     try {
-      const { results } = await api.dispatch(repo, [n.issue], note, { model: model || undefined, effort: effort || undefined });
+      const { results } = await api.dispatch(repo, [n.issue], note, { model: model || undefined, effort: effort || undefined, host: host || undefined });
       setSent(results[0]); setConfirm(false);
       if (!results[0].queued) setErr(results[0].reason);
       else useMC.getState().markSent([n.id]);
-      void useMC.getState().loadRepo(repo, { refresh: true });
+      void useMC.getState().loadRepo(repo, { refresh: true, force: true });
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   return (
@@ -135,6 +138,7 @@ export function AgentSection({ n }: { n: GraphNode }) {
           <label className="note" htmlFor="mc-note">Note for the agent (optional)</label>
           <textarea id="mc-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything it should know, such as scope or a screen to start with" />
           <RunPicker model={model} effort={effort} setModel={setModel} setEffort={setEffort} repoModel={g.config.agents?.model} repoEffort={g.config.agents?.effort} />
+          <HostPicker labels={n.labels} host={host} setHost={setHost} />
           <div className="ghbtn">
             <button onClick={() => setConfirm(false)} disabled={busy}>Cancel</button>
             <button className="primary claude" onClick={send} disabled={busy}>{busy ? 'Sending…' : blocked.length ? 'Queue for Claude' : 'Send to Claude'}</button>
@@ -170,6 +174,33 @@ function RunPicker(p: { model: string; effort: string; setModel: (v: string) => 
   );
 }
 
+/** Why a queued issue waits for its machine (mc:host: labels, agents.assign), or null. */
+const waitsForHost = (n: GraphNode, cfg: AgentsConfig | undefined, st: OrchestratorStatus | null | undefined) => waitingForHost(wantedHosts(n.labels, cfg), poolHosts(st, cfg));
+
+/** Which machine builds it. Hidden when there is only one, or when an online host is too old to respect the choice. */
+function HostPicker(p: { labels?: string[]; host: string; setHost: (v: string) => void }) {
+  const cfg = useMC((s) => s.graph)?.config.agents;
+  const st = useMC((s) => s.orch)?.status;
+  const own = hostLabels(p.labels ?? []);
+  if (own.length) return <p className="note">Runs on {own.join(' or ')} (its mc:host label).</p>;
+  const pool = poolHosts(st, cfg);
+  const c = hostChoices(pool, cfg);
+  if (c.hosts.length < 2) return null;
+  const rule = p.labels ? wantedHosts(p.labels, cfg) : [];
+  const online = (name: string) => pool.some((h) => h.online && h.host.toLowerCase() === name.toLowerCase());
+  return (
+    <div className="run-picker one">
+      <label className="note">Machine
+        <select value={p.host} onChange={(e) => p.setHost(e.target.value)}>
+          <option value="">{rule.length ? `Repo rule (${rule.join(' or ')})` : p.labels ? 'Any machine' : 'Any machine, or the repo rule'}</option>
+          <optgroup label="Hosts">{c.hosts.map((h) => <option key={h} value={h}>{h}{online(h) ? '' : ' (offline)'}</option>)}</optgroup>
+          {!!c.tags.length && <optgroup label="Any host tagged">{c.tags.map((t) => <option key={t} value={t}>{t}</option>)}</optgroup>}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 /** The issue's own model and effort (mc:model:*, mc:effort:* labels), when it has any. */
 function RunSettingsLine({ labels }: { labels: string[] }) {
   const o = issueRunSettings(labels);
@@ -186,6 +217,7 @@ export function DispatchDock() {
   const set = useMC((s) => s.set);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [host, setHost] = useState('');
   const [out, setOut] = useState<DispatchResult[] | null>(null);
   useEffect(() => { if (picked.length) setOut(null); }, [picked.length]);
   if (!g?.config.agents?.dispatch || !repo) return null;
@@ -197,11 +229,11 @@ export function DispatchDock() {
   const send = async () => {
     setBusy(true);
     try {
-      const { results } = await api.dispatch(repo, nodes.map((n) => n.issue), note);
-      setOut(results); set({ picked: [] }); setNote('');
+      const { results } = await api.dispatch(repo, nodes.map((n) => n.issue), note, { host: host || undefined });
+      setOut(results); set({ picked: [] }); setNote(''); setHost('');
       const ok = new Set(results.filter((r) => r.queued).map((r) => r.issue));
       useMC.getState().markSent(nodes.filter((n) => ok.has(n.issue)).map((n) => n.id));
-      void useMC.getState().loadRepo(repo, { refresh: true });
+      void useMC.getState().loadRepo(repo, { refresh: true, force: true });
     } catch (e) { setOut([{ issue: 0, queued: false, reason: (e as Error).message }]); } finally { setBusy(false); }
   };
   if (out) {
@@ -229,6 +261,7 @@ export function DispatchDock() {
         <button className="close" onClick={() => set({ picked: [] })}>Clear</button>
         <button className="primary claude" onClick={send} disabled={busy}><Spark /> {busy ? 'Sending…' : `Send ${nodes.length} to Claude`}</button>
       </div>
+      <HostPicker host={host} setHost={setHost} />
       {nodes.length > free && orch?.online && <p className="note">{free} start now. The rest wait in the queue, and anything blocked waits for its dependencies.</p>}
     </div>
   );
@@ -285,9 +318,9 @@ export function OrchestratorCard() {
           </div>
           {(() => {
             // One row per host; a lone host only gets a row when it can be restarted from here.
-            const hosts = st.hosts ?? (st.restartable && st.issue ? [{ host: st.host, at: st.at, online: !!orch?.online, agents: st.agents.length, maxParallel: st.maxParallel, issue: st.issue, restartable: true, scope: st.scope }] : []);
+            const hosts = st.hosts ?? (st.restartable && st.issue ? [{ host: st.host, at: st.at, online: !!orch?.online, agents: st.agents.length, maxParallel: st.maxParallel, issue: st.issue, restartable: true, scope: st.scope, tags: st.tags }] : []);
             return !!hosts.length && <ul className="feed orch-hosts">{hosts.map((h) => (
-              <li key={h.host}><span className="agent-dot" data-state={h.online ? 'working' : 'stalled'} /><span className="mono">{h.host}</span> {h.online ? `${h.agents}/${h.maxParallel} agents${h.scope ? ` · ${h.scope}` : ''}` : `offline since ${ago(h.at)}`}
+              <li key={h.host}><span className="agent-dot" data-state={h.online ? 'working' : 'stalled'} /><span className="mono">{h.host}</span> {h.online ? `${h.agents}/${h.maxParallel} agents${h.scope ? ` · ${h.scope}` : ''}${h.tags?.length ? ` · ${h.tags.join(', ')}` : ''}` : `offline since ${ago(h.at)}`}
                 {h.restartable && h.issue && <RestartHost host={h.host} issue={h.issue} />}</li>
             ))}</ul>;
           })()}
@@ -300,7 +333,7 @@ export function OrchestratorCard() {
                   {n && <ReviewPips reviews={n.agent.reviews} />}</li>
               );
             })}
-            {st.queue.map((q) => { const n = byIssue.get(q.issue); return <li key={'q' + q.issue}><span className="agent-dot" data-state="queued" /><button onClick={() => n && select(n.id)}><span className="mono">{q.key}</span> {q.waitingOn.length ? `waits on ${q.waitingOn.map((x) => '#' + x).join(', ')}` : 'queued'}</button></li>; })}
+            {st.queue.map((q) => { const n = byIssue.get(q.issue); return <li key={'q' + q.issue}><span className="agent-dot" data-state="queued" /><button onClick={() => n && select(n.id)}><span className="mono">{q.key}</span> {q.waitingOn.length ? `waits on ${q.waitingOn.map((x) => '#' + x).join(', ')}` : (n && waitsForHost(n, g.config.agents, st)) || 'queued'}</button></li>; })}
             {pending.map((n) => <PendingRow key={n.id} n={n} />)}
             {!st.agents.length && !st.queue.length && !pending.length && <li className="note">No agents running. Send issues from the Inspector, or shift-click nodes.</li>}
           </ul>
@@ -313,9 +346,11 @@ export function OrchestratorCard() {
 
 function PendingRow({ n }: { n: GraphNode }) {
   const select = useMC((s) => s.select);
+  const cfg = useMC((s) => s.graph)?.config.agents;
+  const away = waitsForHost(n, cfg, useMC((s) => s.orch)?.status);
   return (
     <li className="pending"><span className="agent-dot" data-state="queued" />
-      <button onClick={() => { select(n.id); focusNode(n.id); }}><span className="mono">{n.id}</span> sent · waiting for the orchestrator's next check</button></li>
+      <button onClick={() => { select(n.id); focusNode(n.id); }}><span className="mono">{n.id}</span> {away ?? "sent · waiting for the orchestrator's next check"}</button></li>
   );
 }
 

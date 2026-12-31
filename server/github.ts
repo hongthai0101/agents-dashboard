@@ -229,13 +229,13 @@ async function rest<T>(token: string, method: string, path: string, body?: unkno
 
 export interface IssueReadiness {
   number: number; title: string; state: 'open' | 'closed';
-  labels: { name: string }[]; assignees: { login: string }[];
+  labels: { name: string }[]; assignees: { login: string }[]; user: { login: string } | null;
   openBlockers: { number: number; title: string }[]; openSubIssues: number;
 }
 
 /** An issue plus its open "blocked by" issues and open sub-issues, straight from GitHub (not cached). */
 export async function fetchReadiness(token: string, repo: string, n: number): Promise<IssueReadiness> {
-  type I = { number: number; title: string; state: 'open' | 'closed'; labels: { name: string }[]; assignees: { login: string }[]; sub_issues_summary?: { total: number; completed: number } };
+  type I = { number: number; title: string; state: 'open' | 'closed'; labels: { name: string }[]; assignees: { login: string }[]; user?: { login: string } | null; sub_issues_summary?: { total: number; completed: number } };
   const [issue, blockers] = await Promise.all([
     rest<I>(token, 'GET', `/repos/${repo}/issues/${n}`),
     rest<I[]>(token, 'GET', `/repos/${repo}/issues/${n}/dependencies/blocked_by?per_page=100`).catch((e) => {
@@ -246,7 +246,7 @@ export async function fetchReadiness(token: string, repo: string, n: number): Pr
   const sub = issue.sub_issues_summary;
   return {
     number: issue.number, title: issue.title, state: issue.state,
-    labels: issue.labels.map((l) => ({ name: typeof l === 'string' ? l : l.name })), assignees: issue.assignees ?? [],
+    labels: issue.labels.map((l) => ({ name: typeof l === 'string' ? l : l.name })), assignees: issue.assignees ?? [], user: issue.user ? { login: issue.user.login } : null,
     openBlockers: blockers.filter((b) => b.state === 'open').map((b) => ({ number: b.number, title: b.title })),
     openSubIssues: sub ? sub.total - sub.completed : 0,
   };

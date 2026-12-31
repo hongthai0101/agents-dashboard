@@ -36,27 +36,40 @@ if [ "$in_use" -ge "$max" ] && [ ! -d "$dir" ]; then
   exit 3
 fi
 
-# One claim per issue, across machines: the oldest "agent-claim:" comment wins. A claim this machine made on an
-# earlier try (one that stopped before the agent started) still counts as ours. A stranger's comment is no claim.
-first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
-if [ -z "$first" ]; then
+# One claim per issue, across machines: the oldest "agent-claim:" comment wins, until an "agent-release: <claimer>"
+# comment frees the issue (how it moves to another machine). A claim this machine made on an earlier try (one that
+# stopped before the agent started) still counts as ours. A stranger's comment is neither.
+claimer() {
+  gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | .body | split("\n")[0] | rtrimstr("\r")' \
+    | awk '/^agent-claim: / { if (o == "") o = $2 } /^agent-release: / { if ($2 == o) o = "" } END { print o }'
+}
+owner="$(claimer)"
+if [ -z "$owner" ]; then
   gh issue comment "$n" --body "agent-claim: ${prefix} $(date -u +%Y-%m-%dT%H:%M:%SZ) $$" >/dev/null
-  first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
+  owner="$(claimer)"
 fi
-owner="$(printf '%s' "${first#agent-claim: }" | cut -d' ' -f1)"
 if [ "$owner" != "$prefix" ]; then
   echo "Issue #${n} was claimed first by ${owner}. Pick another one."
   exit 2
 fi
 
-if git -C "$root" show-ref --verify --quiet "refs/heads/${branch}"; then
+if git -C "$root" worktree list --porcelain | grep -qxF "branch refs/heads/${branch}"; then
   echo "Branch ${branch} already exists here. Is another agent on this machine working on #${n}?"
   exit 4
 fi
 
 git -C "$root" fetch -q origin "$base"
 mkdir -p "$wt_root"
-git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${base}"
+# Work an earlier agent left on the branch (the issue was paused, or moved here from another machine) carries on from there.
+git -C "$root" fetch -q origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>/dev/null || true
+if git -C "$root" show-ref --verify --quiet "refs/heads/${branch}"; then
+  git -C "$root" worktree add -q "$dir" "$branch"
+  git -C "$dir" merge -q --ff-only "origin/${branch}" 2>/dev/null || true
+elif git -C "$root" show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+  git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${branch}"
+else
+  git -C "$root" worktree add -q -b "$branch" "$dir" "origin/${base}"
+fi
 
 # Find a free slot number for the agent's name (1..max).
 slot=1

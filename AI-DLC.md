@@ -116,7 +116,7 @@ follows. *Today.*
 wait by themselves. With `autoDispatch`, idle hosts pick the best ready issue. [docs/SUPERVISOR.md](docs/SUPERVISOR.md) says
 how to choose what matters most.
 
-**Machine** (*to build*, except where noted). By default any host may take any issue. To choose, add a label:
+**Machine** (*today*). By default any host may take any issue. To choose, add a label:
 
 | Label | Who may start the issue |
 |---|---|
@@ -139,24 +139,23 @@ Tags describe what a machine is or has, so issues don't have to name machines th
 }
 ```
 
-- **Three ways to assign.** Pick a host in **Send to Claude**, add the label by hand (or have the Cockpit do it), or let an
+- **Three ways to assign.** Pick a machine in **Send to Claude**, add the label by hand (or have the Cockpit do it), or let an
   `assign` rule do it from an issue's label. A label on the issue wins over a rule.
 - **An offline host.** The issue waits, and Mission Control says "waiting for build-1, offline for 2 h". It does not move to
   another machine silently: someone chose that machine for a reason. Set `assignFallbackMinutes` to release it to any host
   after that long.
-- **Whose machine.** Assignment doesn't override `issueScope`. If a host only works on its own people's issues, assigning
-  someone else's issue to it is refused with the reason, so nobody's Claude plan is spent by surprise.
-- **Work already started stays put.** Its worktree and session are on that host. To move it, pause the issue (`mc:paused`),
-  then assign and send it again. The new host starts a fresh agent.
+- **Whose machine.** Assignment doesn't override `issueScope`. If a host only works on its own people's issues, sending it
+  someone else's issue is refused with the reason, so nobody's Claude plan is spent by surprise.
+- **Work already started stays put.** Its worktree and session are on that host.
+  [Moving it](docs/AGENTS.md#which-machine-builds-an-issue) takes a few steps by hand.
 - **Older hosts.** A host running an older version doesn't know the label and would take the issue. Each heartbeat therefore
-  lists what the host supports, and Mission Control offers assignment only when every online host supports it.
+  says whether its host reads the label, and Mission Control offers assignment only when every online host does.
 - **Capacity.** `maxParallel` is how many agents a host runs. There is no team-wide number to set: capacity is the sum of
   the hosts online. Where a machine also runs CI, set its number low enough to leave room, because CI that queues slows
   every PR.
 
-*Today* there are two narrower tools: `hostMaxParallel` sets the slots per host, and a host started with `--queue <name>` takes
-only issues labelled `mc:queued:<name>`. That host takes nothing from the shared queue, which is why `mc:host:` is needed: a
-machine should be able to do both.
+A host started with `--queue <name>` is the exception: it takes only issues labelled `mc:queued:<name>`, and `mc:host:` doesn't
+apply to it.
 
 ## 3. Build
 
@@ -300,8 +299,8 @@ overruled answers mean too much counts as routine.
 | Questions with a kind, options and recommendation Mission Control can read | Today |
 | Scope and access questions wait for the owner | Today |
 | Questions and answers in Slack (optional) | Today |
-| Assigning issues to machines | To build, phase 2 |
+| Assigning issues to machines, by name, tag or rule | Today |
 | Required reviewer skills, checked | To build, phase 3 |
 | The Cockpit as an installable skill, with a daily digest | To build, phase 4 |
 
-Phases 2 and 3 don't depend on each other. Before a whole team switches, try one owner and one feature from idea to merge.
+Before a whole team switches, try one owner and one feature from idea to merge.
