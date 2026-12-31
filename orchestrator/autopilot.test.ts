@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
-import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
+import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, ownChecks, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
 
 const now = Date.parse('2026-11-29T04:00:00Z');
 const fix = (o: Partial<MainFix> = {}): MainFix => ({ issue: 170, sha: 'm1', checks: ['web'], branch: 'mc/fix-main-m1', dir: '/w', pid: null, log: '', sessionId: 's', pr: 171, rounds: 0, since: '', ...o });
@@ -271,6 +271,16 @@ describe("a PR's checks read over REST (GraphQL ran out on the EC2 host: every P
   });
   it('turns green checks on a behind PR into CI that is ok', () => {
     expect(prCi(checkBuckets([cr(1, 'ci-ok', 'completed', 'success'), cr(2, 'codeql', 'completed', 'skipped')]))).toEqual({ ok: true, failing: [] });
+  });
+  it('reads a PR waiting in the merge queue as finished CI, not as still running', () => {
+    const own = { ...cr(1, 'ci-ok', 'completed', 'success'), app: { slug: 'github-actions' } };
+    const queue = (status: string, conclusion: string | null) => ({ ...cr(2, 'Mergify Merge Queue', status, conclusion), app: { slug: 'mergify' } });
+    const ci = (runs: Parameters<typeof checkBuckets>[0]) => prCi(checkBuckets(ownChecks(runs)));
+    expect(ci([own, queue('in_progress', null)])).toEqual({ ok: true, failing: [] });
+    // The PR's own unfinished checks still hold it, and a queue check that finished counts as before.
+    expect(ci([{ ...own, status: 'in_progress', conclusion: null }, queue('in_progress', null)])).toBeNull();
+    expect(ci([own, queue('completed', 'failure')])).toEqual({ ok: false, failing: ['Mergify Merge Queue'] });
+    expect(ci([queue('in_progress', null)])).toBeNull();
   });
   it('maps a REST pull request onto the fields the planner reads', () => {
     expect(restPr({ number: 7, state: 'open', merged_at: null, draft: false, head: { sha: 'h' }, mergeable: true, mergeable_state: 'behind' }))

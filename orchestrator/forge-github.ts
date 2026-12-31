@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { checkRunsFallback } from './forge-util';
 import type { CommitStatus } from './outside';
-import { restPr, type QueueJob, type RestPull } from './plan';
+import { ownChecks, restPr, type QueueJob, type RestPull } from './plan';
 import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail, type OpenPull } from './forge';
 
 const run$ = promisify(execFile);
@@ -91,7 +91,7 @@ export function githubForge(repo: string, checkout: string): Forge {
      * (that left every PR "waiting for CI" for hours on 2026-11-29).
      */
     checkRuns: (sha) => checkRunsFallback(
-      async () => (await api<{ check_runs: CheckRun[] }>(`commits/${sha}/check-runs?per_page=100`)).check_runs,
+      async () => ownChecks((await api<{ check_runs: CheckRun[] }>(`commits/${sha}/check-runs?per_page=100`)).check_runs),
       async () => {
         const runs = await api<{ workflow_runs: { id: number }[] }>(`actions/runs?head_sha=${sha}&per_page=50`);
         const jobs: CheckRun[] = [];

@@ -648,6 +648,16 @@ export function codeChanged(files: string[]): boolean {
 }
 
 /**
+ * A PR's own checks, without the merge queue's note on it. Mergify keeps a "Mergify Merge Queue" check run in progress
+ * for as long as a PR waits in its queue, which starts before the agent's run is ready when the PR is queued early.
+ * Read as unfinished CI, it kept three finished agents "reviewing" and their host full for hours.
+ * A finished one still counts, as before.
+ */
+export function ownChecks<T extends { status: string; app?: { slug?: string } | null }>(runs: T[]): T[] {
+  return runs.filter((r) => r.app?.slug !== 'mergify' || r.status === 'completed');
+}
+
+/**
  * Check runs from the REST API as `gh pr checks` buckets. gh's own commands go through GraphQL, whose hourly limit
  * the orchestrator used up on 2026-11-29 (every PR then looked like it was still waiting for CI). The latest run of
  * each check counts, so a re-run that passed replaces the failure.

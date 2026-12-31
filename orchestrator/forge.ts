@@ -34,7 +34,7 @@ export interface OpenPull {
 }
 export interface ForgePullDetail extends ForgePull { base: string; headRef: string; labels: string[] }
 
-export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; details_url?: string }
+export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; details_url?: string; app?: { slug?: string } | null }
 export interface ForgeComment { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string } }
 
 export interface Forge {
