@@ -34,6 +34,7 @@ messages, pull request titles, texts and comments. Deleting it later does not ta
 - names of private companies, products, repositories, customers or people, and their email addresses;
 - host names, URLs, IP addresses, cloud account numbers, resource names and runner labels;
 - issue or pull request numbers, titles, texts, decisions or data copied from a private repository;
+- links to Claude Code sessions or Claude projects, including the ones Claude Code adds to commits and pull requests by default;
 - tokens and passwords, of course.
 
 **Customization is configuration, never code.** When a project needs something different:
