@@ -34,7 +34,7 @@ Add an `agents` block to the repo's `.github/control-center.json`:
   "reviewers": {
     "spec": { "sources": ["docs/product/product-spec.md", "docs/product/decisions.md"] },
     "ui":   { "sources": ["docs/design/ui-spec.md", "docs/design/screens.md", "docs/design/prototype/index.html"], "instructions": "Start the app with make dev." },
-    "code": { "sources": ["CLAUDE.md", ".claude/rules/*.md", "docs/engineering/*.md"] }
+    "code": { "sources": ["CLAUDE.md", ".claude/rules/*.md", "docs/engineering/*.md"], "skills": ["code-review", "security-review"] }
   }
 }
 ```
@@ -66,6 +66,7 @@ Add an `agents` block to the repo's `.github/control-center.json`:
 | `stallMinutes` | No agent output for this long marks it stalled (default 30). |
 | `hungMinutes` | No agent output for this long stops its session as hung (default 60, `0` = never). A run with a PR goes on to review and CI fixes; one without gets its one nudge. |
 | `reviewers.<kind>.sources` | What each reviewer treats as the source of truth. |
+| `reviewers.<kind>.skills` | Skills that reviewer must run, e.g. `["code-review", "security-review"]` for `code`. See [Required skills](#required-skills). |
 | `decisionsFile` | Where your decisions live (default `docs/product/decisions.md`, created on first use). Every agent and reviewer reads it, and new decisions are appended to it by PR. |
 | `autoProceed` | `{ "minutes": 30 }` lets an agent go ahead with its own recommendation when an `agent-question:` has had no answer for that long. The orchestrator posts an `agent-proceed:` note, which you can override by replying. Questions whose issue title or text mention a protected topic (payments, checkout, PCI, refunds, money, pricing, billing, design changes, production, staging, security, secrets, deletes, migrations), or whose issue has a protected label (`type:design`, `module:payments`, `module:checkout`, `module:billing`), always wait. Add your own topics with `protectAlso`; replace the lists with `protect` and `protectLabels`. A question about changing the issue's scope, or about access, always waits too, whatever these lists say (`shared/question.ts`). Off when unset. |
 | `slack` | Tells issue owners in Slack what waits for them, and takes their answers there. Optional: see [SLACK.md](SLACK.md). |
@@ -213,6 +214,27 @@ Every author and reviewer is a brand-new Claude session, so everything it needs 
 - **Review history.** From round 2, reviewers also see every earlier finding and the author's `agent-reply:` comments, so they check the fixes and judge disagreements instead of starting over.
 - **Your comments are decisions.** Any comment you write by hand on the issue or PR (no `agent-` prefix, no orchestrator marker) is passed to the author on its next run. If the agent is waiting on you (needs-you or ready), your comment resumes it and forces a fresh review.
 - **Decision log.** A separate scribe session reads your new comments, picks out the decisions, and appends them as `D-###` rows to `decisionsFile` on the rolling branch `mc/decisions`, with one PR titled "Record decisions from the maintainer's comments" that you merge. Until it merges, later agents still get those rows in their context pack. The source issue gets a comment naming the new IDs.
+
+## Required skills
+
+`reviewers.<kind>.skills` names the skills a reviewer must run on the PR's changes. Off unless you list some. It is checked twice:
+
+1. **Before the reviewer starts**, the host asks Claude Code which skills it has (this uses no model). If one is missing, the issue
+   goes to "needs you" with its name, and the review starts by itself once the skill is installed. A PR no agent here wrote is
+   left to another host instead, and the host's log says why.
+2. **After the reviewer passes the PR**, its log must show that each skill ran without an error. If not, that reviewer starts
+   again once. After a second time the issue goes to "needs you". A failed review counts either way: its findings are real, and
+   the fix is reviewed again. On a PR no agent here wrote, the second time counts as a failed review.
+
+- **Names.** Use the name you would type after `/`. For a plugin's skill, `critique` matches it in any plugin and
+  `design:critique` only in that one. Skills that only a person may start (`disable-model-invocation`) can't be required.
+- **Where to install.** Every host needs them, for the account that runs the orchestrator. Prefer that account's own folder
+  (`~/.claude/skills`) or a plugin to the repository's `.claude/skills`: a PR can change the repository's copy, and that copy
+  would then review it.
+- **Permissions.** The reviewer may run the listed skills. If a skill needs a command reviewers can't run, allow it in that
+  reviewer's `claudeArgs`.
+- **Cost.** Each skill adds work to every review, and `code-review` may start helpers of its own. Watch the usage card after
+  you turn them on.
 
 ## Which machine builds an issue
 

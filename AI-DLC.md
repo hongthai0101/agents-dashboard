@@ -42,6 +42,8 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
    - Leave `autoProceed` out. With it, agents go ahead without the Cockpit or the owner.
    - Leave `autoMerge` out. Offer it after the first few pull requests went well.
    - `reviewers.<kind>.sources` with the documents from step 4.
+   - `reviewers.code.skills: ["code-review", "security-review"]`, which come with Claude Code. If the project has screens, ask which
+     design skills the team uses, if any, for `reviewers.ui.skills`. They must be installed on every host first.
 
    Show the owner the diff, then open a pull request. It must be merged before agents can start.
 6. **Prepare the agent host and start the orchestrator:** [AGENT.md, steps 5 and 6](AGENT.md#5-prepare-the-agent-host). If the host
@@ -49,7 +51,8 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
 7. **Offer the dashboard,** which shows all of this on one screen: [AGENT.md, steps 2 and 3](AGENT.md#2-github-token-for-the-web-app-the-user-does-this).
    It is optional: agents and the Cockpit work without it.
 8. **Mention Slack,** once: it is optional, and [docs/SLACK.md](docs/SLACK.md) sets it up. Don't push it.
-9. **Be the Cockpit.** Read [docs/COCKPIT.md](docs/COCKPIT.md) and follow it from here on. After a new setup, suggest one small,
+9. **Be the Cockpit.** Read [docs/COCKPIT.md](docs/COCKPIT.md) and follow it from here on. If the prompt asked for something specific, do
+   that first. After a new setup, suggest one small,
    well-specified issue as the first run and follow it to the merge together.
 
 Report what you set up, what you checked, and what is left. Don't describe a part marked *to build* as working.
@@ -230,7 +233,7 @@ taste are notes.
 **Who runs again.** The code reviewer looks at every new commit. The spec reviewer runs again only if it failed. The UI reviewer
 is skipped when no screen changed, and its pass stands until one does. *Today*, by default.
 
-**Required skills** (*to build*). A team lists the skills each reviewer must use:
+**Required skills** (*today*). A team lists the skills each reviewer must use:
 
 ```json
 "reviewers": {
@@ -239,9 +242,9 @@ is skipped when no screen changed, and its pass stands until one does. *Today*, 
 }
 ```
 
-"Must" is checked, not only requested. A host reports which skills it is missing and doesn't start that reviewer without them,
-and a verdict counts only if the session's log shows that each skill ran. The template requires only the two code skills, which
-come with Claude Code. Design skills are third-party code that runs on your hosts, so a team chooses its own, pins their
+"Must" is checked, not only requested. A host that lacks a skill says which one and doesn't start that reviewer, and a pass counts
+only if the session's log shows that each skill ran ([how](docs/AGENTS.md#required-skills)). Setup suggests the two code skills,
+which come with Claude Code. Design skills are third-party code that runs on your hosts, so a team chooses its own, pins their
 versions, and reads any hooks they install. The names above are examples:
 
 | Skill | From | Used for |
@@ -300,7 +303,7 @@ overruled answers mean too much counts as routine.
 | Scope and access questions wait for the owner | Today |
 | Questions and answers in Slack (optional) | Today |
 | Assigning issues to machines, by name, tag or rule | Today |
-| Required reviewer skills, checked | To build, phase 3 |
+| Required reviewer skills, checked | Today |
 | The Cockpit as an installable skill, with a daily digest | To build, phase 4 |
 
 Before a whole team switches, try one owner and one feature from idea to merge.

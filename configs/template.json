@@ -24,6 +24,9 @@
   "links": ["body-references", "sub-issues", "strand:area"],
   "agents": {
     "dispatch": false,
-    "ownerName": "the maintainer"
+    "ownerName": "the maintainer",
+    "reviewers": {
+      "code": { "sources": ["CLAUDE.md", ".claude/rules/**/*.md", "docs/engineering/**/*.md"], "skills": ["code-review", "security-review"] }
+    }
   }
 }

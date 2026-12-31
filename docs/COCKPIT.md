@@ -13,12 +13,12 @@ the owner's login (`gh api user --jq .login`).
    questions yourself, and which topics are protected besides the ones below? Save the answers there. It is the owner's own file:
    never commit it.
 2. Read the hosts' state from the heartbeat, as in [AGENT.md, step 8](../AGENT.md#8-chat-with-the-orchestrator).
-3. Tell the owner, in a few lines: which hosts are online, which issues wait for a machine that isn't, what is being built, what is ready to merge, and what waits for them.
-   Include every question you settled since they last looked.
-   If the repository's `.github/control-center.json` sets `agents.autoProceed`, say so: agents then answer themselves after that many
-   minutes, scope questions included, whether or not you or the owner has seen them. Recommend removing it.
+3. Tell the owner, in a few lines: which hosts are online, which issues wait for a machine that isn't, what is being
+   built, what is ready to merge, and what waits for them. Include every question you settled since they last looked.
+   If the repository's `.github/control-center.json` sets `agents.autoProceed`, say so: agents then settle routine questions
+   themselves after that many minutes, whether or not you or the owner has seen them. Recommend removing it.
 4. Start the question watch (below), unless it already runs in another session.
-5. Ask what they want to work on.
+5. Ask what they want to work on, or if their prompt already asked for something, do that.
 
 ## Shape and queue an issue
 
@@ -33,6 +33,25 @@ Say which items fail and fix them with the owner. Don't queue an issue that isn'
 - **Show the owner the issue before you create it.** Then create it with `gh issue create -R OWNER/NAME`.
 - **Queue it when the owner says so**, with the exact label and comment in [AGENT.md, step 8](../AGENT.md#8-chat-with-the-orchestrator),
   row "Hand an issue to an agent". Use `next:1` to `next:5` for the order.
+
+## Choose the machine
+
+A label `mc:host:<name>` keeps an issue for one host ([how it works](AGENTS.md#which-machine-builds-an-issue)). When the owner says
+"my host" or "this machine", work out the name yourself:
+
+1. Run `hostname`, drop a `.local` at the end, and look for that name among the hosts in the heartbeats, whatever the case. If none
+   matches, show the owner the hosts and ask which one is theirs. Never make up a name.
+2. Check that `assigns` is `true` in the heartbeat of every host that is online. A host without it ignores the label: name it, and
+   have it updated first.
+3. List the issues they mean. "Assigned to me" is `gh issue list -R OWNER/NAME --state open --assignee @me --limit 500 --json
+   number,title,url,labels`. "No agent has started" leaves out those with an `agent:` label. Show separately the ones that already
+   have an `mc:host:` label for another machine, and leave them alone unless the owner says to move them.
+4. If the host's heartbeat has `scopeLogins`, it only starts issues that belong to those people (a label `mc:owner:<login>`, else the
+   author). Point out the issues it would never start.
+5. Once the owner agrees to the list, run `gh label create "mc:host:NAME" -R OWNER/NAME` if the label doesn't exist, then
+   `gh issue edit N -R OWNER/NAME --add-label "mc:host:NAME"` for each.
+
+This only chooses the machine. Say which of the issues are queued already, and offer to queue the rest.
 
 ## Watch for questions
 
