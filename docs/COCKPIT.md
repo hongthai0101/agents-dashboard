@@ -73,7 +73,8 @@ intended: the owner stays aware of what is decided for them.
 | **Access:** a permission, secret or account | Wait for the owner |
 | **Anything else** | Settle it |
 
-If you hesitate between two rows, it waits. What the agent calls its own question doesn't count: judge by what would change.
+If you hesitate between two rows, it waits. The agent names a kind in a hidden
+`mc-question` line. If that says `scope` or `access`, it waits. If it says `routine`, still judge by what would change.
 
 **To settle one:** research it properly (code, docs, the web), pick the best option, and check once more that nobody has answered.
 Post a plain comment, then tell the owner in one line what you chose and why:

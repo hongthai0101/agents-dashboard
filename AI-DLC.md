@@ -29,7 +29,7 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
 2. **Look at the project.** Its folder needs a GitHub remote, and `gh auth status` must show an account that can write to it. If
    either is missing, say what to do and stop.
 3. **Is it set up already?** It is if the default branch has `.github/control-center.json` with `agents.dispatch: true` and an open
-   issue has the label `mc:orchestrator`. Then skip to step 8.
+   issue has the label `mc:orchestrator`. Then skip to step 9.
 4. **Ask everything at once,** with your recommendation for each:
    - Where do agents run: this machine, or another one? (Start with this one.)
    - How many at once? (2.)
@@ -48,7 +48,8 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
    is another machine, give the owner the commands to run there. Check that its heartbeat says online.
 7. **Offer the dashboard,** which shows all of this on one screen: [AGENT.md, steps 2 and 3](AGENT.md#2-github-token-for-the-web-app-the-user-does-this).
    It is optional: agents and the Cockpit work without it.
-8. **Be the Cockpit.** Read [docs/COCKPIT.md](docs/COCKPIT.md) and follow it from here on. After a new setup, suggest one small,
+8. **Mention Slack,** once: it is optional, and [docs/SLACK.md](docs/SLACK.md) sets it up. Don't push it.
+9. **Be the Cockpit.** Read [docs/COCKPIT.md](docs/COCKPIT.md) and follow it from here on. After a new setup, suggest one small,
    well-specified issue as the first run and follow it to the merge together.
 
 Report what you set up, what you checked, and what is left. Don't describe a part marked *to build* as working.
@@ -180,7 +181,7 @@ depends on the kind of question:
 **Keeping scope honest.** The author labels its own question, and an agent that wants to carry on has a reason to call a scope
 question routine. So:
 
-1. The Cockpit judges the question by what would change, not by what the agent calls it. If in doubt, it waits.
+1. The orchestrator and the Cockpit judge a question by what would change, not only by what the agent calls it. If in doubt, it waits.
 2. The spec reviewer compares the PR with the issue's acceptance criteria. A difference with no decision by the owner is a
    blocking finding.
 3. The Cockpit changes acceptance criteria only after the owner's answer, and that answer is recorded.
@@ -189,55 +190,24 @@ question routine. So:
 on the issue. The decision log records it too. The Cockpit tells the owner about each one, because Claude answering Claude can be
 wrong in a way that later passes every review.
 
-*Today:* the Cockpit does this while its session is open. Leave `autoProceed` unset: with it, an agent goes ahead with its own
-recommendation after a wait unless the question contains a protected word, and scope is not one of them. *To build:* the
-orchestrator knows the kind of each question and enforces that scope waits, whatever the settings.
+*Today.* Agents name the kind of each question, and the orchestrator checks the text too: if either says scope or access, no agent
+goes ahead on it, whatever the settings. Leave `autoProceed` unset all the same: with it, agents answer their own routine questions
+before the Cockpit or the owner has seen them.
 
 ### Questions in Slack (optional)
 
-*To build.* Slack is off unless a team sets it up. Without it, questions are on the issue, in Mission Control and in the Cockpit, and
-an answer in any of them works. With it, they also reach the owner as a direct message, even while their laptop sleeps:
+*Today.* Slack is off unless a team sets it up. Without it, questions are on the issue, in Mission Control and in the Cockpit, and an
+answer in any of them works. With it, they also reach the owner as a direct message, even while their laptop sleeps:
 
 ```
  Agent asks on the issue ──▶ its host sends the owner a Slack message
-                                   │  the question, the options as buttons, ★ the recommendation,
-                                   │  a link to the issue
+                                   │  the question, the options as buttons, ★ the recommendation
  Agent resumes ◀── comment on the issue ◀── the owner presses a button, or replies in the thread
 ```
 
-| Kind | What the owner sees |
-|---|---|
-| Scope, protected, access | "**Needs you**", with buttons. A reminder after 4 hours, then once a day |
-| Routine, settled by the Cockpit | "**Settled**: chose B because …", with an **Overrule** button. Can be moved to a daily digest |
-| Routine, and the Cockpit is asleep | After 15 minutes, the question with buttons, so work doesn't have to wait for the laptop |
-| Reviews stopped after the last round, or a PR waiting for a person | "**Needs you**", with a link |
-
-- **GitHub stays the record.** Slack only carries messages. The answer is posted on the issue, naming who gave it, and the agent
-  acts on that comment. If Slack is down, or a team doesn't use it, answering on the issue or in Mission Control still works.
-  The first answer wins, and the Slack message is updated to show it.
-- **Nothing to expose.** Hosts use Slack's [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), an
-  outgoing connection that also carries button presses. No public address is needed.
-- **Several hosts.** The host that runs the agent sends its question, so it is sent once. Slack may deliver the answer to any
-  connected host, which is fine: that host posts it on GitHub, where the right one reads it. Slack allows 10 connections per
-  app, so larger fleets let only some hosts listen.
-- **Who may answer.** Only the issue's owner, or a deputy the owner has named, matched by Slack user ID. Anyone else's reply is
-  declined with a note saying who can answer.
-- **What Slack sees.** The question, its options and the issue's title and link. Set `"detail": "link"` to send only the link.
-
-```json
-"agents": {
-  "slack": {
-    "users": { "dana": "U0000000001", "sam": "U0000000002" },
-    "deputies": { "dana": ["sam"] },
-    "routine": "digest",
-    "remindHours": [4, 24]
-  }
-}
-```
-
-The team creates its own Slack app from a manifest this repository will provide. Its two tokens, `SLACK_BOT_TOKEN` and
-`SLACK_APP_TOKEN`, live in each host's environment, never in a config file. User IDs belong in the team's own repository or a
-private config, as [AGENT.md](AGENT.md#private-information-this-repository-is-public) requires.
+Scope and access questions are sent at once. A routine one is sent only if the Cockpit hasn't settled it after 15 minutes. GitHub stays
+the record: the answer is posted on the issue, and the agent acts on that comment. Setup, settings and who may answer:
+[docs/SLACK.md](docs/SLACK.md).
 
 ## 4. Review: three reviewers, up to three rounds
 
@@ -327,13 +297,11 @@ overruled answers mean too much counts as routine.
 | Guarded auto-merge, fixing a red default branch | Today |
 | Slots per host, a queue only one host reads, hosts limited to their people's issues | Today |
 | The Cockpit, as instructions Claude follows in a session, and setup from one prompt | Today |
-| Questions with a kind, options and recommendation Mission Control can read | To build, phase 1 |
-| Scope questions wait for the owner | Today, as the Cockpit's instructions. Enforced by the orchestrator: to build, phase 1 |
-| Questions and answers in Slack | To build, phase 1 |
+| Questions with a kind, options and recommendation Mission Control can read | Today |
+| Scope and access questions wait for the owner | Today |
+| Questions and answers in Slack (optional) | Today |
 | Assigning issues to machines | To build, phase 2 |
 | Required reviewer skills, checked | To build, phase 3 |
 | The Cockpit as an installable skill, with a daily digest | To build, phase 4 |
 
-The order is deliberate. Phase 1 comes first because a question nobody sees stops work today, and because scope must be protected
-by more than instructions. Phases 2 and 3 don't depend on it and can move. Before a whole team switches, try one owner and one
-feature from idea to merge.
+Phases 2 and 3 don't depend on each other. Before a whole team switches, try one owner and one feature from idea to merge.
