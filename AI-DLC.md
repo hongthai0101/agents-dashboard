@@ -88,7 +88,7 @@ today, see [docs/GITLAB.md](docs/GITLAB.md). The new parts below are designed fo
 
 The Cockpit runs beside the owner on purpose: whatever is settled for them, they see it happen. The price is that a sleeping laptop
 answers nothing, so questions wait until it wakes. The agents' hosts keep working on everything else, and
-[Slack](#questions-in-slack) will reach the owner meanwhile.
+[Slack](#questions-in-slack-optional) will reach the owner meanwhile.
 
 ## 1. Shape: from idea to an issue an agent can build
 
@@ -164,6 +164,9 @@ issue, writes the tests with the code, and opens a PR that says `Closes #n`. *To
 
 ## Questions: who decides, and how they are reached
 
+Only people with write access to the repository can decide anything: comments by others are ignored
+([Whose comments count](docs/AGENTS.md#whose-comments-count)).
+
 An agent that is stuck posts an `agent-question:` with its options and its recommendation, then stops. What happens next
 depends on the kind of question:
 
@@ -190,9 +193,10 @@ wrong in a way that later passes every review.
 recommendation after a wait unless the question contains a protected word, and scope is not one of them. *To build:* the
 orchestrator knows the kind of each question and enforces that scope waits, whatever the settings.
 
-### Questions in Slack
+### Questions in Slack (optional)
 
-*To build.* Questions reach the owner as a direct message, and the answer goes back to the agent:
+*To build.* Slack is off unless a team sets it up. Without it, questions are on the issue, in Mission Control and in the Cockpit, and
+an answer in any of them works. With it, they also reach the owner as a direct message, even while their laptop sleeps:
 
 ```
  Agent asks on the issue ──▶ its host sends the owner a Slack message

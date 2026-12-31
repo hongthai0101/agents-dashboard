@@ -8,8 +8,8 @@ import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIss
 
 const run$ = promisify(execFile);
 
-interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; user?: { login: string } | null; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
-type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string } };
+interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; user?: { login: string } | null; author_association?: string; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
+type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string }; author_association?: string };
 type Pull = RestPull & { node_id: string; title: string; base: { ref: string }; head: { ref: string; sha: string; repo?: { full_name: string } | null }; labels: { name: string }[] };
 
 const toIssue = (i: GhIssue): ForgeIssue => ({
@@ -17,9 +17,10 @@ const toIssue = (i: GhIssue): ForgeIssue => ({
   labels: i.labels.map((l) => (typeof l === 'string' ? { name: l } : { name: l.name })), assignees: i.assignees ?? [], milestone: i.milestone ?? null,
   openSubIssues: i.sub_issues_summary ? i.sub_issues_summary.total - i.sub_issues_summary.completed : 0,
   ...(i.user?.login ? { user: { login: i.user.login } } : {}),
+  ...(i.author_association ? { association: i.author_association } : {}),
   ...(i.pull_request ? { isPr: true } : {}),
 });
-const toComment = (c: RawComment): ForgeComment => ({ id: c.id, body: c.body ?? '', created_at: c.created_at, html_url: c.html_url, user: c.user });
+const toComment = (c: RawComment): ForgeComment => ({ id: c.id, body: c.body ?? '', created_at: c.created_at, html_url: c.html_url, user: c.user, ...(c.author_association ? { association: c.author_association } : {}) });
 
 export function githubForge(repo: string, checkout: string): Forge {
   async function gh(args: string[]): Promise<string> {
@@ -48,6 +49,16 @@ export function githubForge(repo: string, checkout: string): Forge {
     kind: 'github',
     auth: async () => { await gh(['auth', 'status']); },
     me: () => gh(['api', 'user', '--jq', '.login']),
+    async canWrite(login) {
+      try {
+        return ['admin', 'write'].includes((await api<{ permission: string }>(`collaborators/${encodeURIComponent(login)}/permission`)).permission);
+      } catch (e) {
+        // 403: this token may not ask. 404: no such account any more. Anything else may pass, so the caller tries again.
+        // A rate limit is also a 403, and does pass.
+        if (/HTTP 40[34]/.test((e as Error).message) && !/rate limit/i.test((e as Error).message)) return null;
+        throw e;
+      }
+    },
     async ensureLabels(want) {
       for (const [name, color, description] of want) await gh(['label', 'create', name, '--repo', repo, '--color', color, '--description', description, '--force']).catch(() => undefined);
     },

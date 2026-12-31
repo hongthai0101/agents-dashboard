@@ -42,6 +42,7 @@ Add an `agents` block to the repo's `.github/control-center.json`:
 | Setting | Meaning |
 |---|---|
 | `dispatch` | Shows **Send to Claude** in Mission Control. |
+| `trustedCommenters` | GitHub logins whose comments count although they can't write to the repository, e.g. `["pam"]` for a product manager with read access. See [Whose comments count](#whose-comments-count). |
 | `maxParallel` | Agents that run at once on each orchestrator host (default 3; a host can override it with `--max-parallel`). Each agent has its own worktree, dev server and Docker stack, so memory, your Claude plan's limits and CI capacity set the real ceiling. |
 | `hostMaxParallel` | Agent slots per host, by the host name its heartbeat shows, e.g. `{ "build-box": 5, "dev-mac": 0 }`. It wins over `maxParallel` and the host's `--max-parallel`, and is read on every check, so you can slow a host down (or stop new starts with 0) without restarting or redeploying it. Running agents finish; only new starts wait. |
 | `issueScope` | Whose issues each host works on: `"all"` (default), `"mine"` (issues opened by the GitHub account the host's `gh` is signed in as) or a comma list of GitHub logins (`"alice,bob"`). A label `mc:owner:<login>` hands an issue to that person instead of its author. A host's `--issues` flag wins. With a scope, a host starts and auto-dispatches only its people's issues and leaves the rest queued for their own hosts. See *Each person's hosts run their own issues* below. |
@@ -181,6 +182,24 @@ Every open PR gets the same three independent reviewers, however it was made: by
 ## Talking to an agent
 
 Agents keep a worklog on their issue (`agent-log:` comments: the plan, each milestone, and a summary) and ask you things there (`agent-question:` comments with the options and a recommendation). Mission Control's Inspector shows the open question with a reply box and the worklog. Your reply is posted on the issue as a normal comment; within a minute the orchestrator resumes the same agent session with it, and the scribe records any decision in it. You can also reply on GitHub directly, or resume the session yourself with `claude --resume <session id>` in the issue's worktree.
+
+## Whose comments count
+
+A comment can be a decision, an answer or a command (`hold`, `restart`), and on a public repository anyone can comment. So the
+orchestrator reads only comments by:
+
+- people with **write access** to the repository (GitLab: Developer or more);
+- the logins in `agents.trustedCommenters`;
+- itself, and apps installed on the repository. An app's comment is never taken for a decision.
+
+Everything else is left out: it resumes no agent, reaches no agent's context pack, is not recorded as a decision and can't command a
+host. The host's log names each ignored comment. If a stranger's comment is useful, repeat it in your own.
+
+It checks the exact permission once per person every 10 minutes. If the host's token may not ask for it, GitHub's own label for the
+commenter decides instead: owner, member or collaborator.
+
+`autoDispatch` follows the same rule: it queues an issue opened by someone without access only if it carries a `next:N` label, which
+takes access to add. Issues you send yourself are built whoever opened them, so read a stranger's issue before you send it.
 
 ## Keeping fresh agents in context
 

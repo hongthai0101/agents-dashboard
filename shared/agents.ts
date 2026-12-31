@@ -102,6 +102,8 @@ export const isAgentState = (s: string): s is AgentState => s in AGENT_STATES;
 export interface AgentsConfig {
   /** How agents and comments refer to the person who owns the backlog; default 'the maintainer'. */
   ownerName?: string;
+  /** Logins whose comments count although they can't write to the repository (a product manager with read access, say). */
+  trustedCommenters?: string[];
   /** Show Send to Claude in Mission Control. */
   dispatch: boolean;
   /** Agents each orchestrator host runs at once (a host can override it with --max-parallel). */
@@ -282,6 +284,16 @@ export interface ThreadComment { body: string; created_at: string; html_url?: st
 export interface ThreadEntry { kind: 'log' | 'question' | 'reply' | 'orchestrator' | 'owner'; body: string; at: string; url?: string }
 const MC = '<!-- mc -->';
 const OTHER_AGENT = /^agent-(claim|release|request):/;
+
+/**
+ * For the dashboard: leave out GitHub comments by people who don't belong to the repository, which the orchestrator ignores
+ * too (orchestrator/trust.ts, which asks for the exact permission). A comment without an association (GitLab) is kept.
+ */
+export function insiderComments<T extends { user?: { type?: string; login?: string }; author_association?: string }>(cs: T[], extra: string[] = []): T[] {
+  const also = extra.map((x) => x.trim().replace(/^@/, '').toLowerCase());
+  return cs.filter((c) => !c.author_association || c.user?.type === 'Bot' || ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(c.author_association)
+    || also.includes(c.user?.login?.toLowerCase() ?? ''));
+}
 
 /** Sort an issue's comments into the agent's worklog, its questions, the maintainer's replies and orchestrator notes. */
 export function agentThread(cs: ThreadComment[]): { question: ThreadEntry | null; entries: ThreadEntry[] } {
