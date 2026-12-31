@@ -52,13 +52,20 @@ export function normalize(cfg: RepoConfig, raws: RawIssue[]): GraphNode[] {
       const pr = raw.pull_request;
       return {
         id, issue: raw.number, title, text: raw.body.split(RELATED)[0].trim() || '(no description)', body: raw.body,
-        status, stage: S.stage, dim, labels: raw.labels.map((l) => l.name), milestone: raw.milestone?.title ?? null,
+        status, stage: S.stage, open: raw.state === 'open', dim, labels: raw.labels.map((l) => l.name), milestone: raw.milestone?.title ?? null,
         who: raw.assignees[0]?.login ?? null, comments: raw.comments, pr: pr ? pr.number : null, prDraft: !!pr?.draft,
         prMerged: !!pr?.merged, prMergedAt: pr?.mergedAt ?? null, prQueue: pr?.queuePosition ?? null,
         loc: raw.metrics.loc, tests: raw.metrics.tests, fail: raw.metrics.failing, age: raw.days_in_status, url: raw.url,
         agent: agentInfo(raw.labels.map((l) => l.name)),
       };
     });
+}
+
+/** The graph with only its open issues (plus the ids in `keep`) and the links between them. */
+export function openGraph(g: Graph, keep: string[] = []): Graph {
+  const nodes = g.nodes.filter((n) => n.open || keep.includes(n.id));
+  const ids = new Set(nodes.map((n) => n.id));
+  return { ...g, nodes, links: g.links.filter((l) => ids.has(l.source) && ids.has(l.target)) };
 }
 
 export function buildLinks(cfg: RepoConfig, nodes: GraphNode[], raws: RawIssue[] = []): GraphLink[] {

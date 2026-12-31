@@ -25,7 +25,7 @@ state, so you can click around everything below. Nothing leaves your machine.
 ## What you can do
 
 - **Read the backlog at a glance.** Status flow, test health, aging, completion per module, live activity (or the
-  merge queue while PRs wait in it) and the latest merged PRs. Click any node to read its spec, links, PR and agent state. `I` lists every issue by title; `B` lists what's
+  merge queue while PRs wait in it) and the latest merged PRs. Click any node to read its spec, links, PR and agent state. The graph shows open issues; switch to **All** (`O`) to include closed ones. `I` lists issues by title; `B` lists what's
   blocked.
 - **Assign backlog items to agents.** Click an issue and press **Send to Claude**, or pick several (shift-click in the
   graph, **+** in the Recommended list, or **Add to batch**) and send them together from the dock, with an optional
@@ -186,7 +186,7 @@ stored keys ([docs/CICD.md](docs/CICD.md)). `GET /healthz` answers without sign-
 
 ## Keyboard
 
-`/` search · `I` all issues · `B` blocked issues · `1`–`9` switch perspective · `[` `]` collapse side panels ·
+`/` search · `I` issue list · `B` blocked issues · `O` open or all issues · `1`–`9` switch perspective · `[` `]` collapse side panels ·
 `Esc` close / deselect
 
 ## How it is built

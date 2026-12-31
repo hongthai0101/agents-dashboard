@@ -34,7 +34,7 @@ import {
   AGENT_STATES, Owner, Owners, QUEUED_LABEL, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
 } from '../shared/agents';
-import { BUSY, withRtk, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, failingChecks, rankRepairs, repairTurn, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, startRemoves, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, checkBuckets, closingPr, codeChanged, inSystemService, prCi, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
+import { BUSY, withRtk, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, failingChecks, rankRepairs, repairTurn, nextInterval, heartbeatDue, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, startRemoves, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, checkBuckets, closingPr, codeChanged, inSystemService, prCi, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
 import { MC_MARK, appendDecisions, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
@@ -136,7 +136,7 @@ function loadConfig(): Required<Pick<AgentsConfig, 'maxParallel' | 'start' | 'cl
 
 /* ---------- state ---------- */
 interface State {
-  runs: Run[]; log: OrchestratorStatus['log']; statusIssue: number | null; lastStatus: string; lastStatusAt: number; blockedNoted: Record<number, string>;
+  runs: Run[]; log: OrchestratorStatus['log']; statusIssue: number | null; lastStatus: string; lastStatusAt: number; /** The check interval that heartbeat was published with. */ lastStatusInterval?: number; blockedNoted: Record<number, string>;
   /** Newest comment id seen per issue/PR, so each of the maintainer's comments is handled once. */
   seen: Record<string, number>;
   /** The maintainer's comments waiting for the scribe, the scribe run, and the open decisions PR with its rows. */
@@ -981,8 +981,8 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
   };
   const fingerprint = JSON.stringify({ ...status, at: '', intervalSeconds: 0 });
   changed = fingerprint !== s.lastStatus;
-  // Write when something changed, and at least every two intervals so Mission Control sees we're alive.
-  if (fingerprint === s.lastStatus && Date.now() - s.lastStatusAt < 2 * wait * 1000 - 5000) return;
+  // Write when something changed, and before the last heartbeat runs out so Mission Control sees we're alive.
+  if (!changed && !heartbeatDue(Date.now() - s.lastStatusAt, s.lastStatusInterval, nextInterval(wait, false, INTERVAL, MAX_INTERVAL))) return;
   const human = [
     'This issue is the heartbeat of the Mission Control orchestrator. Leave it open; the orchestrator rewrites it every few minutes.',
     '',
@@ -999,7 +999,7 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
   }
   if (s.statusIssue) await forge.setIssueBody(s.statusIssue, body);
   else s.statusIssue = await forge.createIssue(`Mission Control orchestrator (heartbeat) · ${HOST}`, body, [STATUS_LABEL]);
-  s.lastStatus = fingerprint; s.lastStatusAt = Date.now();
+  s.lastStatus = fingerprint; s.lastStatusAt = Date.now(); s.lastStatusInterval = status.intervalSeconds;
 }
 
 /* ---------- one orchestrator per repo and host ---------- */

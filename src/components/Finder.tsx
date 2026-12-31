@@ -27,6 +27,20 @@ export function useBlocked(): { n: GraphNode; why: string }[] {
     .map(({ n, b }) => ({ n, why: b!.text })), [g, orch]);
 }
 
+/** Open issues only, or all of them: applies to the graph and the issue list. */
+function OpenSwitch() {
+  const g = useMC((s) => s.graph);
+  const openOnly = useMC((s) => s.openOnly);
+  if (!g) return null;
+  const pick = (on: boolean) => useMC.getState().setOpenOnly(on);
+  return (
+    <div className="open-switch" role="group" aria-label="Which issues to show">
+      <button aria-pressed={openOnly} onClick={() => pick(true)} title="Show open issues only (O)">Open <b className="mono">{g.nodes.filter((n) => n.open).length}</b></button>
+      <button aria-pressed={!openOnly} onClick={() => pick(false)} title="Show closed issues too (O)">All <b className="mono">{g.nodes.length}</b></button>
+    </div>
+  );
+}
+
 /** Top-right buttons on the graph: the issue list (always), and how many issues are blocked. */
 export function BlockedIndicator() {
   const g = useMC((s) => s.graph);
@@ -36,13 +50,14 @@ export function BlockedIndicator() {
   const open = (finder: 'blocked' | 'all') => useMC.getState().set({ finder });
   return (
     <div className="finder-btns">
+      <OpenSwitch />
       {!!n && (
         <button className="blocked-ind on" onClick={() => open('blocked')} title={`${n} blocked issue${n > 1 ? 's' : ''}: list them (B)`}>
           <span className="ind-dot" aria-hidden />{n} blocked
         </button>
       )}
-      <button className="blocked-ind" onClick={() => open('all')} title="List every issue by title (I)">
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M2 4h12M2 8h12M2 12h8" /></svg>Issues <b className="mono">{g.nodes.length}</b>
+      <button className="blocked-ind" onClick={() => open('all')} title="List issues by title (I)">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M2 4h12M2 8h12M2 12h8" /></svg>List
       </button>
     </div>
   );
@@ -52,6 +67,7 @@ export function BlockedIndicator() {
 export function Finder() {
   const tab = useMC((s) => s.finder);
   const g = useMC((s) => s.graph);
+  const openOnly = useMC((s) => s.openOnly);
   const blocked = useBlocked();
   const [q, setQ] = useState('');
   const [cur, setCur] = useState(0);
@@ -62,19 +78,19 @@ export function Finder() {
   const close = () => useMC.getState().set({ finder: null });
 
   useEffect(() => { if (tab) { setQ(''); setCur(0); setTimeout(() => input.current?.focus(), 0); } }, [tab]);
-  useEffect(() => { setCur(0); }, [q, tab, dims]);
+  useEffect(() => { setCur(0); }, [q, tab, dims, openOnly]);
   useEffect(() => { setDims({}); }, [g?.config.repo]);
 
   const rows = useMemo(() => {
     if (!g || !tab) return [];
     const why = new Map(blocked.map((b) => [b.n.id, b.why]));
     const base = tab === 'blocked' ? blocked.map((b) => b.n)
-      : [...g.nodes].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+      : g.nodes.filter((n) => n.open || !openOnly).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
     const s = q.trim().toLowerCase().replace(/^#/, '');
     const on = Object.entries(dims).filter(([, v]) => v);
     return base.filter((n) => on.every(([k, v]) => n.dim[k] === v) && (!s || `${n.id} ${n.issue} ${n.title}`.toLowerCase().includes(s)))
       .map((n) => ({ n, why: why.get(n.id) ?? null }));
-  }, [g, tab, blocked, q, dims]);
+  }, [g, tab, blocked, q, dims, openOnly]);
 
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-i="${cur}"]`)?.scrollIntoView({ block: 'nearest' }); }, [cur]);
 
@@ -86,7 +102,7 @@ export function Finder() {
       <div className="finder" role="dialog" aria-modal="true" aria-label="Find an issue">
         <div className="finder-tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'blocked'} onClick={() => useMC.getState().set({ finder: 'blocked' })}>Blocked <b className={blocked.length ? 'amb' : ''}>{blocked.length}</b></button>
-          <button role="tab" aria-selected={tab === 'all'} onClick={() => useMC.getState().set({ finder: 'all' })}>All issues <b>{g.nodes.length}</b></button>
+          <button role="tab" aria-selected={tab === 'all'} onClick={() => useMC.getState().set({ finder: 'all' })}>{openOnly ? 'Open issues' : 'All issues'} <b>{openOnly ? g.nodes.filter((n) => n.open).length : g.nodes.length}</b></button>
           <button className="close" onClick={close} aria-label="Close">Esc</button>
         </div>
         <input ref={input} className="finder-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by title, key or issue number" aria-label="Filter issues"
@@ -97,6 +113,7 @@ export function Finder() {
             else if (e.key === 'Escape') { e.stopPropagation(); close(); }
           }} />
         <div className="finder-filters">
+          {tab === 'all' && <OpenSwitch />}
           {g.config.filters.map((fid) => {
             const grp = g.groups.find((x) => x.id === fid);
             if (!grp) return null;
@@ -111,7 +128,7 @@ export function Finder() {
           <span className="note">{rows.length} shown</span>
           {Object.values(dims).some(Boolean) && <button className="linkish" onClick={() => setDims({})}>Clear</button>}
         </div>
-        <ul ref={list} className="finder-list" role="listbox" aria-label={tab === 'blocked' ? 'Blocked issues' : 'All issues'}>
+        <ul ref={list} className="finder-list" role="listbox" aria-label={tab === 'blocked' ? 'Blocked issues' : openOnly ? 'Open issues' : 'All issues'}>
           {rows.map(({ n, why }, i) => (
             <li key={n.id} role="option" aria-selected={i === cur} data-i={i} onMouseEnter={() => setCur(i)} onClick={() => go(n)}>
               <i className="sw" style={{ background: colorOf(status(n)?.color ?? 'backlog') }} />
@@ -122,7 +139,7 @@ export function Finder() {
           ))}
           {!rows.length && <li className="note empty-row">{tab === 'blocked' && !q ? 'Nothing is blocked right now.' : 'No issue matches.'}</li>}
         </ul>
-        <div className="finder-foot note">↑ ↓ to move · Enter to open the issue · I lists all issues, B the blocked ones</div>
+        <div className="finder-foot note">↑ ↓ to move · Enter to open the issue · I lists issues, B the blocked ones</div>
       </div>
     </div>
   );

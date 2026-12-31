@@ -3,7 +3,7 @@
  * index.ts gathers observations, calls these, and carries out what they return.
  */
 import type { AgentState, ReviewKind, Verdict } from '../shared/agents';
-import { REVIEW_KINDS, agentThread, owner, type ThreadComment } from '../shared/agents';
+import { REVIEW_KINDS, agentThread, onlineWindowMs, owner, type ThreadComment } from '../shared/agents';
 import { shouldRerun } from './autopilot';
 import { forge, prRef } from '../shared/forge';
 
@@ -413,6 +413,16 @@ export function overBudget(
 /** The wait before the next check: back to the base interval after any change, otherwise doubled up to the maximum. */
 export function nextInterval(current: number, changed: boolean, base: number, max: number): number {
   return changed ? base : Math.min(Math.max(current, base) * 2, max);
+}
+
+/** Room for the check itself, which takes a while before it writes the heartbeat. */
+const HEARTBEAT_SLACK_MS = 60_000;
+/**
+ * Whether an unchanged heartbeat must be rewritten now, because it would read as offline before the next check could.
+ * Readers judge it by the interval it was published with, not by the longer one this host has slowed down to since.
+ */
+export function heartbeatDue(ageMs: number, publishedInterval: number | undefined, nextWait: number): boolean {
+  return publishedInterval === undefined || ageMs + nextWait * 1000 + HEARTBEAT_SLACK_MS >= onlineWindowMs(publishedInterval);
 }
 
 /* ---------- the repair queue: one failing PR at a time, across hosts ---------- */

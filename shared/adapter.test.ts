@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { buildGraph, completionBy, computeStats, detectConfig, resolveStatus, validateConfig } from './adapter';
+import { buildGraph, completionBy, computeStats, detectConfig, openGraph, resolveStatus, validateConfig } from './adapter';
 import { agentInfo, decodeStatus, dispatchCheck, encodeStatus, groomedRank, isOnline } from './agents';
 import type { RawIssue, RepoConfig } from './types';
 
@@ -48,6 +48,21 @@ describe('buildGraph', () => {
     const x = buildGraph(acmeCfg, [issue({ title: 'PAY-99: dup', state: 'closed', stateReason: 'not_planned' }), issue({ number: 2, title: 'PAY-98: ok' })]);
     expect(x.nodes.map((n) => n.id)).toEqual(['PAY-98']);
   });
+});
+
+describe('openGraph', () => {
+  const g = buildGraph(acmeCfg, [
+    issue({ number: 1, title: 'PAY-1: open', body: 'Related: #2, #3' }), issue({ number: 2, title: 'PAY-2: open too' }),
+    issue({ number: 3, title: 'PAY-3: closed', state: 'closed', stateReason: 'completed' })]);
+  it('leaves out closed issues and their links, and keeps the full graph as it was', () => {
+    const o = openGraph(g);
+    expect(o.nodes.map((n) => n.issue)).toEqual([1, 2]);
+    expect(g.links.some((l) => l.target === 'PAY-3' || l.source === 'PAY-3')).toBe(true);
+    expect(o.links.length).toBeGreaterThan(0);
+    expect(o.links.every((l) => ![l.source, l.target].includes('PAY-3'))).toBe(true);
+    expect(g.nodes).toHaveLength(3);
+  });
+  it('keeps closed issues it is asked to', () => expect(openGraph(g, ['PAY-3']).nodes).toHaveLength(3));
 });
 
 describe('computeStats', () => {

@@ -32,6 +32,7 @@ export function App() {
       if (e.key === '/') { e.preventDefault(); document.getElementById('q')?.focus(); }
       if ((e.key === 'b' || e.key === 'B') && !e.metaKey && !e.ctrlKey && s.graph) { e.preventDefault(); s.set({ finder: s.finder ? null : s.graph.nodes.some((n) => blockReason(n, s.orch?.status)) ? 'blocked' : 'all' }); }
       if ((e.key === 'i' || e.key === 'I') && !e.metaKey && !e.ctrlKey && s.graph) { e.preventDefault(); s.set({ finder: s.finder === 'all' ? null : 'all' }); }
+      if ((e.key === 'o' || e.key === 'O') && !e.metaKey && !e.ctrlKey && s.graph) { e.preventDefault(); s.setOpenOnly(!s.openOnly); }
       if (e.key === '[') s.togglePane('left');
       if (e.key === ']') s.togglePane('right');
       if (/^[1-9]$/.test(e.key) && s.graph?.groups[+e.key - 1]) s.set({ groupBy: s.graph.groups[+e.key - 1].id });

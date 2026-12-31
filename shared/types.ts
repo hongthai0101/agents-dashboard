@@ -76,6 +76,8 @@ export interface GraphNode {
   body: string;
   status: string;
   stage: Stage;
+  /** The issue itself is open on GitHub or GitLab, whatever its status here. */
+  open: boolean;
   dim: Record<string, string>;
   labels: string[];
   milestone: string | null;

@@ -191,9 +191,11 @@ export function decodeStatus(body: string | null | undefined): OrchestratorStatu
   if (!m) return null;
   try { return JSON.parse(m[1]) as OrchestratorStatus; } catch { return null; }
 }
+/** How long a heartbeat counts as online: three of the check intervals it was published with, at least 3 minutes. */
+export const onlineWindowMs = (intervalSeconds: number) => Math.max(3 * intervalSeconds, 180) * 1000;
 /** Online when the last heartbeat is no older than three check intervals. */
 export function isOnline(s: OrchestratorStatus | null, now = Date.now()): boolean {
-  return !!s && now - Date.parse(s.at) < Math.max(3 * s.intervalSeconds, 180) * 1000;
+  return !!s && now - Date.parse(s.at) < onlineWindowMs(s.intervalSeconds);
 }
 
 /**

@@ -22,6 +22,9 @@ interface State {
   hovered: string | null;
   query: string;
   filters: Record<string, string>;
+  /** Leave closed issues out of the graph and the issue list (default). Saved per browser. */
+  openOnly: boolean;
+  setOpenOnly(on: boolean): void;
   panes: { left: boolean; right: boolean };
   setupOpen: boolean;
   /** The issue finder popup: blocked issues, or every issue by title. */
@@ -63,6 +66,8 @@ export const useMC = create<State>((set, get) => ({
   repos: [], githubEnabled: false, repo: null, graph: null, source: null, webUrl: null, loading: true, error: null, version: 0,
   groupBy: 'status', selected: null, hovered: null, query: '', filters: {},
   panes: { left: store.get('pane-left') !== '0', right: store.get('pane-right') !== '0' },
+  openOnly: store.get('open-only') !== '0',
+  setOpenOnly: (openOnly) => { store.set('open-only', openOnly ? '1' : '0'); set({ openOnly }); },
   agentLook: store.get('agent-look') === 'heroes' ? 'heroes' : 'robot',
   celebrations: [],
   setupOpen: false, finder: null, feed: [], lastEvent: null, picked: [], orch: null, sent: {}, orchWatchUntil: 0,

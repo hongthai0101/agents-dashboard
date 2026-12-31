@@ -116,6 +116,10 @@ async function up() {
     console.log('Installing packages for the orchestrator…');
     if (spawnSync('npm', ['ci'], { cwd: ROOT, stdio: 'inherit' }).status !== 0) fail('npm ci failed.');
   }
+  // Check this before stopping anything: a terminal without Claude Code on its PATH would leave no orchestrator running.
+  if (wanted.length && spawnSync('claude', ['--version'], { stdio: 'ignore' }).status !== 0) {
+    fail('Claude Code is not on PATH in this terminal, so the orchestrators were left as they were. Install it, or add its folder (usually ~/.local/bin) to PATH, and run this again.');
+  }
   // Restart what runs, so it picks up new code, and stop checkouts that were taken out of MC_CHECKOUTS.
   for (const name of started()) await stopOrchestrator(name);
   if (!wanted.length) console.log('  Web app only. Set MC_CHECKOUTS in .env to run agents too.');

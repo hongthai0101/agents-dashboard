@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_BUDGET, lostClaim, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs, withRtk } from './plan';
+import { DEFAULT_BUDGET, lostClaim, heartbeatDue, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs, withRtk } from './plan';
 import { issueRunSettings, runSettingLabels } from '../shared/agents';
 import { isHuman, MC_MARK } from './context';
 import { reviewComment } from './reviewers';
-import { mergeStatuses, type OrchestratorStatus } from '../shared/agents';
+import { mergeStatuses, onlineWindowMs, type OrchestratorStatus } from '../shared/agents';
 
 describe('withModel', () => {
   it('adds the model to a run that has none', () => expect(withModel(['-x'], 'claude-opus-5-5')).toEqual(['-x', '--model', 'claude-opus-5-5']));
@@ -126,6 +126,25 @@ describe('nextInterval: checks slow down while nothing changes', () => {
   });
   it('goes straight back to the base interval after a change', () => expect(nextInterval(300, true, 60, 300)).toBe(60));
   it('never slows down when the maximum is the base', () => expect(nextInterval(60, false, 60, 60)).toBe(60));
+});
+
+describe('heartbeatDue: an idle host never reads as offline', () => {
+  it('rewrites a heartbeat published at a short interval before a longer wait', () => {
+    // Published at 120s (online for 360s), then slowed to 300s: skipping this check would leave a gap.
+    expect(heartbeatDue(240_000, 120, 300)).toBe(true);
+    expect(heartbeatDue(300_000, 300, 300)).toBe(false);
+  });
+  it('writes when the published interval is unknown', () => expect(heartbeatDue(0, undefined, 60)).toBe(true));
+  it.each([[60, 300], [60, 60], [120, 300], [30, 300]])('stays online through a long idle stretch (base %is, max %is)', (base, max) => {
+    const checkMs = 30_000; // how long a check runs before it writes
+    let wait = base, now = 0, at = 0, published = base;
+    for (let i = 0; i < 50; i++) {
+      wait = nextInterval(wait, false, base, max);
+      now += wait * 1000 + checkMs;
+      expect(now - at).toBeLessThan(onlineWindowMs(published));
+      if (heartbeatDue(now - at, published, nextInterval(wait, false, base, max))) { at = now; published = wait; }
+    }
+  });
 });
 
 describe('per-issue model and effort', () => {

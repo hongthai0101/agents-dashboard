@@ -97,7 +97,7 @@ aside.right{border-left:1px solid var(--line);padding:16px;display:flex;flex-dir
 .zoomctl button+button{border-top:1px solid var(--line)}
 .zoomctl button:hover{color:var(--ink);background:var(--deck-2)}
 .zlvl{position:absolute;right:58px;bottom:16px;font-family:var(--f-mono);font-size:11px;color:var(--ink-3)}
-.ticker{position:absolute;left:14px;top:12px;right:240px;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--ink-2);pointer-events:none;overflow:hidden;white-space:nowrap}
+.ticker{position:absolute;left:14px;top:12px;right:330px;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--ink-2);pointer-events:none;overflow:hidden;white-space:nowrap}
 .ticker b{font-family:var(--f-mono);font-weight:500;font-size:10.5px;color:var(--void);background:var(--signal);padding:1px 6px;border-radius:3px;letter-spacing:.06em}
 .ticker span{overflow:hidden;text-overflow:ellipsis}
 .tip{position:absolute;pointer-events:none;background:rgba(11,18,32,.95);border:1px solid var(--line-2);border-radius:6px;padding:7px 9px;font-size:12px;max-width:260px;transform:translate(12px,12px);box-shadow:0 8px 30px rgba(0,0,0,.5)}
@@ -399,6 +399,11 @@ button.linkish{background:none;border:0;padding:0;color:var(--signal);font-size:
 /* Blocked indicator and issue finder (src/components/Finder.tsx) */
 .finder-btns{position:absolute;top:8px;right:14px;z-index:3;display:flex;gap:6px}
 .blocked-ind{display:flex;align-items:center;gap:7px;background:rgba(11,18,32,.85);backdrop-filter:blur(6px);border:1px solid var(--line-2);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--ink-2);cursor:pointer}
+.open-switch{display:flex;border:1px solid var(--line-2);border-radius:999px;overflow:hidden;background:rgba(11,18,32,.85);backdrop-filter:blur(6px)}
+.open-switch button{border:0;background:transparent;padding:5px 11px;font-size:12px;color:var(--ink-2);cursor:pointer;white-space:nowrap}
+.open-switch button:hover{color:var(--ink)}
+.open-switch button[aria-pressed="true"]{background:var(--deck-2);color:var(--ink);box-shadow:inset 0 -2px 0 var(--signal)}
+.open-switch b{font-weight:500;font-size:10.5px;color:var(--ink-3)}
 .blocked-ind:hover{color:var(--ink);border-color:var(--signal)}
 .blocked-ind.on{color:var(--warn);border-color:rgba(255,181,71,.55);box-shadow:0 0 14px rgba(255,181,71,.25);font-weight:600}
 .blocked-ind b{font-weight:500;font-size:10.5px;color:var(--ink-3)}
@@ -422,7 +427,7 @@ button.linkish{background:none;border:0;padding:0;color:var(--signal);font-size:
 .finder-list .fwhy.amb{color:var(--warn)}
 .finder-list .empty-row{padding:18px 10px;text-align:center}
 .finder-foot{padding:8px 14px;border-top:1px solid var(--line);font-size:11px}
-@media (max-width:560px){.finder-list li[role="option"]{grid-template-columns:10px 56px minmax(0,1fr)}.finder-list .fwhy{grid-column:3;max-width:none}.ticker{right:200px}}
+@media (max-width:560px){.finder-list li[role="option"]{grid-template-columns:10px 56px minmax(0,1fr)}.finder-list .fwhy{grid-column:3;max-width:none}.ticker{right:300px}}
 @media (prefers-reduced-motion:reduce){.blocked-ind .ind-dot,.finder{animation:none}}
 
 /* Blocked-by-dependencies box in the Inspector, pending sends in the Orchestrator card, Recommended list */

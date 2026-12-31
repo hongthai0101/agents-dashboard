@@ -3,6 +3,7 @@ import { Billboard, Stars } from '@react-three/drei';
 import { Bloom, EffectComposer } from '@react-three/postprocessing';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { openGraph } from '../../shared/adapter';
 import type { Graph, GraphNode } from '../../shared/types';
 import { useMC, visibleIds } from '../store';
 import { CRIT, INK, INK2, PALETTE, WARN, colorOf } from '../theme';
@@ -51,7 +52,12 @@ export function GraphCanvas() {
 }
 
 function World() {
-  const graph = useMC((s) => s.graph);
+  const full = useMC((s) => s.graph);
+  const openOnly = useMC((s) => s.openOnly);
+  const celebrations = useMC((s) => s.celebrations);
+  // Closed issues that still show with "Open" on: the selected one, and one whose robot is celebrating its merge.
+  const selectedClosed = useMC((s) => (s.openOnly && s.selected && s.graph?.nodes.some((n) => n.id === s.selected && !n.open) ? s.selected : null));
+  const graph = useMemo(() => (full && openOnly ? openGraph(full, [...celebrations.map((c) => c.id), ...(selectedClosed ? [selectedClosed] : [])]) : full), [full, openOnly, celebrations, selectedClosed]);
   const groupBy = useMC((s) => s.groupBy);
   const version = useMC((s) => s.version);
   const anims = useRef(new Map<string, NodeAnim>());
