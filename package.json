@@ -13,6 +13,7 @@
     "check:private": "node scripts/check-private.mjs",
     "test": "vitest run",
     "orchestrator": "tsx orchestrator/index.ts",
+    "digest": "tsx orchestrator/digest.ts",
     "test:watch": "vitest",
     "package:aws": "npm run build && node scripts/package-aws.mjs",
     "deploy:aws": "npm run package:aws && aws lambda-web deploy --name ${MC_FUNCTION_NAME:-mission-control} --code .aws-build --region ${AWS_REGION:-us-east-2} --env APP_COMMIT=$(git rev-parse HEAD)"

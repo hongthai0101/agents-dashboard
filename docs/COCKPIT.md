@@ -13,8 +13,8 @@ the owner's login (`gh api user --jq .login`).
    questions yourself, and which topics are protected besides the ones below? Save the answers there. It is the owner's own file:
    never commit it.
 2. Read the hosts' state from the heartbeat, as in [AGENT.md, step 8](../AGENT.md#8-chat-with-the-orchestrator).
-3. Tell the owner, in a few lines: which hosts are online, which issues wait for a machine that isn't, what is being
-   built, what is ready to merge, and what waits for them. Include every question you settled since they last looked.
+3. Run the [digest](#the-digest) without `--since` and give the owner the result: what waits for them, every question settled since
+   they last looked, what is finished, being built and queued, and which hosts are offline.
    If the repository's `.github/control-center.json` sets `agents.autoProceed`, say so: agents then settle routine questions
    themselves after that many minutes, whether or not you or the owner has seen them. Recommend removing it.
 4. Start the question watch (below), unless it already runs in another session.
@@ -62,7 +62,7 @@ Check every 5 minutes while the session is open, with `/loop`. If you can't star
 ```
 
 Keep one watch per owner: two sessions would answer twice. When the laptop sleeps, the watch stops and questions wait. That is
-intended: the owner stays aware of what is decided for them.
+intended: the owner stays aware of what is decided for them. The watch also ends with the session, and after 30 days.
 
 **Each check:**
 
@@ -112,6 +112,27 @@ add it to the decision log, in a pull request the owner merges.
 **To bring one to the owner:** give the question in one sentence, the options, your recommendation and what it holds up. After
 they answer, change the issue's acceptance criteria first if the scope changed, then post their answer as a plain comment that
 starts with `**Decided by the owner**`. Never post an answer they didn't give, and never treat silence as a yes.
+
+## The digest
+
+```bash
+cd ~/agents-dashboard && npm run --silent digest -- --repo OWNER/NAME
+```
+
+It reads GitHub, changes nothing there and prints the owner's issues: what waits for them (questions, pull requests ready to merge,
+stopped agents), what the Cockpit or an agent settled for them, and what was finished, is being built or is queued. Without
+`--since` it covers the time since the last time it ran that way on this machine, so nothing is missed or told twice. With
+`--since 24h` it covers that long and remembers nothing. `--all` shows everyone's issues.
+
+**Every day by itself.** Offer this once. In the Claude desktop app, ask Claude in a local session on the project's folder:
+
+```
+Every weekday at 9am, run /cockpit:digest for this folder.
+```
+
+That needs the skill (`/plugin install cockpit --marketplace pestack26-dev/agents-dashboard`). The app starts it only while it is
+open and the computer is awake, and catches up once after waking. The digest never answers a question: that stays with the
+question watch and the owner.
 
 ## Limits
 

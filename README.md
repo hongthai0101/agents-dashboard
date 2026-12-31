@@ -9,6 +9,12 @@ Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to 
 Claude sets up the agents, then helps you design features and hand them over. Use the same prompt whenever you come back.
 [What is AI-DLC?](AI-DLC.md)
 
+Or install it as a skill, then type `/cockpit:start` in your project, and `/cockpit:digest` for a summary of the last day:
+
+```
+/plugin install cockpit --marketplace pestack26-dev/agents-dashboard
+```
+
 ---
 
 **See your whole GitHub or GitLab backlog in 3D, then hand issues to Claude Code agents that build them, get reviewed, and come back ready to merge.**

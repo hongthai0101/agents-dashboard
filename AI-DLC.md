@@ -10,11 +10,12 @@ several teams with a rack of servers: the process is the same, and everything th
 Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder>, then be my Cockpit.
 ```
 
-Use the same prompt every time you come back: once a project is set up, it goes straight to the Cockpit.
+Use the same prompt every time you come back: once a project is set up, it goes straight to the Cockpit. To type less, install it as
+a skill with `/plugin install cockpit --marketplace pestack26-dev/agents-dashboard`, then use `/cockpit:start`.
 **Claude: your steps are in [Set it up](#set-it-up-steps-for-claude).** The rest of this page explains the process to people.
 
-> **Status: proposed design.** Each part says whether it works **today** or is still **to build**.
-> [What exists and what doesn't](#what-exists-and-what-doesnt) lists them all. Setting names marked *to build* may change.
+> **Status: new.** Every part described here is built ([list](#what-is-built)), and tested mostly against stand-ins for
+> GitHub, Slack and Claude. No team has run all of it end to end yet, so start with one owner and one small feature.
 >
 > "AI-DLC" is also the name of a method published by AWS. This document is Mission Control's own process, not that one.
 
@@ -55,7 +56,7 @@ machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
    that first. After a new setup, suggest one small,
    well-specified issue as the first run and follow it to the merge together.
 
-Report what you set up, what you checked, and what is left. Don't describe a part marked *to build* as working.
+Report what you set up, what you checked, and what is left.
 
 ## The cycle
 
@@ -111,15 +112,15 @@ The **scope** of an issue is its acceptance criteria and its out-of-scope list. 
 what an agent may never change by itself.
 
 [docs/MODELLING.md](docs/MODELLING.md) has the labels and milestones, and [docs/COCKPIT.md](docs/COCKPIT.md) is what the Cockpit
-follows. *Today.*
+follows.
 
 ## 2. Queue: order and machine
 
-**Order** (*today*). `mc:queued` puts an issue in the queue, and `next:1` to `next:5` say what starts first. Blocked issues
+**Order**. `mc:queued` puts an issue in the queue, and `next:1` to `next:5` say what starts first. Blocked issues
 wait by themselves. With `autoDispatch`, idle hosts pick the best ready issue. [docs/SUPERVISOR.md](docs/SUPERVISOR.md) says
 how to choose what matters most.
 
-**Machine** (*today*). By default any host may take any issue. To choose, add a label:
+**Machine**. By default any host may take any issue. To choose, add a label:
 
 | Label | Who may start the issue |
 |---|---|
@@ -163,7 +164,7 @@ apply to it.
 ## 3. Build
 
 The orchestrator claims the issue, makes a worktree and starts one author agent. The agent posts its plan and progress on the
-issue, writes the tests with the code, and opens a PR that says `Closes #n`. *Today*, in full: [docs/AGENTS.md](docs/AGENTS.md).
+issue, writes the tests with the code, and opens a PR that says `Closes #n`. In full: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Questions: who decides, and how they are reached
 
@@ -190,15 +191,15 @@ question routine. So:
 
 **Every answer leaves a trace**: what was decided, by whom (the owner or the Cockpit), the reason and the alternatives, as a comment
 on the issue. The decision log records it too. The Cockpit tells the owner about each one, because Claude answering Claude can be
-wrong in a way that later passes every review.
+wrong in a way that later passes every review. The [digest](docs/COCKPIT.md#the-digest) lists them again.
 
-*Today.* Agents name the kind of each question, and the orchestrator checks the text too: if either says scope or access, no agent
+Agents name the kind of each question, and the orchestrator checks the text too: if either says scope or access, no agent
 goes ahead on it, whatever the settings. Leave `autoProceed` unset all the same: with it, agents answer their own routine questions
 before the Cockpit or the owner has seen them.
 
 ### Questions in Slack (optional)
 
-*Today.* Slack is off unless a team sets it up. Without it, questions are on the issue, in Mission Control and in the Cockpit, and an
+Slack is off unless a team sets it up. Without it, questions are on the issue, in Mission Control and in the Cockpit, and an
 answer in any of them works. With it, they also reach the owner as a direct message, even while their laptop sleeps:
 
 ```
@@ -222,7 +223,7 @@ Each round starts fresh Claude sessions that have not seen the author's reasonin
 | **Code** | Is it correct, safe and maintainable? | `/code-review` for bugs **and** `/security-review` for vulnerabilities, which looks for nothing else |
 
 **Rounds.** Round 1 is the first review. If something blocks, the findings go back to the author, who still has its context,
-and the fix is reviewed again. After round 3 the issue goes to the owner. *Today:* this is the default, since `maxFixRounds: 2`
+and the fix is reviewed again. After round 3 the issue goes to the owner. This is the default, since `maxFixRounds: 2`
 means a first review and two fixes. A CI failure sent back to the author uses a round too.
 
 **What blocks.** Only something that breaks the spec, a recorded decision or a team rule, or that would hurt users or the
@@ -231,9 +232,9 @@ their output is sorted the same way: accessibility failures, broken layouts and 
 taste are notes.
 
 **Who runs again.** The code reviewer looks at every new commit. The spec reviewer runs again only if it failed. The UI reviewer
-is skipped when no screen changed, and its pass stands until one does. *Today*, by default.
+is skipped when no screen changed, and its pass stands until one does. That is the default.
 
-**Required skills** (*today*). A team lists the skills each reviewer must use:
+**Required skills**. A team lists the skills each reviewer must use:
 
 ```json
 "reviewers": {
@@ -256,7 +257,7 @@ versions, and reads any hooks they install. The names above are examples:
 
 ## 5. Merge
 
-*Today*, with `autoMerge.enabled`. A PR merges by itself when the reviews passed, every check is green, there is no conflict, the
+With `autoMerge.enabled`, a PR merges by itself when the reviews passed, every check is green, there is no conflict, the
 default branch is healthy, the owner's comments are handled, and nobody put `mc:hold` on it. PRs that touch protected paths,
 such as infrastructure, CI, migrations and payments, wait for a person. A team can change that list with `autoMerge.protect` and
 `autoMerge.allow`. It is off by default: turn it on once you trust the reviews.
@@ -289,21 +290,19 @@ something no setting covers adds a general setting, never a special case.
 for a person, and how often an owner overrules the Cockpit. Many round 3 stops usually mean the specs are thin. Many
 overruled answers mean too much counts as routine.
 
-## What exists and what doesn't
+## What is built
 
-| Part | Status |
-|---|---|
-| Queue, order, dependencies, auto-dispatch | Today |
-| Author agents, worklogs, several hosts sharing one queue | Today |
-| Three reviewers, three rounds, skipping reviews that aren't needed | Today |
-| Guarded auto-merge, fixing a red default branch | Today |
-| Slots per host, a queue only one host reads, hosts limited to their people's issues | Today |
-| The Cockpit, as instructions Claude follows in a session, and setup from one prompt | Today |
-| Questions with a kind, options and recommendation Mission Control can read | Today |
-| Scope and access questions wait for the owner | Today |
-| Questions and answers in Slack (optional) | Today |
-| Assigning issues to machines, by name, tag or rule | Today |
-| Required reviewer skills, checked | Today |
-| The Cockpit as an installable skill, with a daily digest | To build, phase 4 |
+- Queue, order, dependencies, auto-dispatch
+- Author agents, worklogs, several hosts sharing one queue
+- Three reviewers, three rounds, skipping reviews that aren't needed
+- Guarded auto-merge, fixing a red default branch
+- Slots per host, a queue only one host reads, hosts limited to their people's issues
+- The Cockpit, as instructions Claude follows in a session, and setup from one prompt
+- Questions with a kind, options and recommendation Mission Control can read
+- Scope and access questions wait for the owner
+- Questions and answers in Slack (optional)
+- Assigning issues to machines, by name, tag or rule
+- Required reviewer skills, checked
+- The Cockpit as an installable skill, with a daily digest
 
 Before a whole team switches, try one owner and one feature from idea to merge.
