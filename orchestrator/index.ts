@@ -43,6 +43,7 @@ import { GRAPH_OFF_LINE, collect, graphTrialOff, prune } from './usage';
 import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
 import { CLAIM_REFRESH_MS, REREVIEW_LABEL, REVIEWS_CONTEXT, REVIEW_SLOTS, RELEASED, SIGNED_OUT_MS, headsSeen, namedIssue, outsideCandidates, outsideRoom, readStatuses, reviewEnv, reviewState, signedOut, statusText, type Heads, type OutsideReview, type ReviewState } from './outside';
 import { MC_MARK, answeredNote, appendDecisions, commentAuthor, commentedNote, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
+import { availableSkills, missingSkills, skillTools, unusedSkills } from './skills';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { assignmentLapsed, hostSettings, isWanted, poolHosts, wantedHosts } from '../shared/hosts';
 import { describeScope, inScope, issueOwners, resolveScope, type IssueScope } from './scope';
@@ -450,6 +451,33 @@ function claude(cwd: string, prompt: string, args: string[], tag: string, resume
   child.unref();
   closeSync(fd);
   return { pid: child.pid ?? null, log };
+}
+
+/**
+ * The skills a Claude session has in this folder (the host's own, its plugins', the repository's and the built-in ones).
+ * `/context` runs without asking a model, and the session lists its skills first. Null when that can't be read.
+ */
+const skillsSeen = new Map<string, { at: number; skills: string[] | null }>();
+async function hostSkills(cwd: string, args: string[] = []): Promise<string[] | null> {
+  const key = [cwd, ...args].join('\0'), hit = skillsSeen.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.skills;
+  const out = await run$('claude', ['-p', '/context', '--output-format', 'stream-json', '--verbose', ...args], { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+    .then((x) => x.stdout, (e) => String((e as { stdout?: string }).stdout ?? ''));
+  const skills = availableSkills(out);
+  skillsSeen.set(key, { at: Date.now(), skills });
+  return skills;
+}
+/** Which reviewers can't start here because the host lacks a skill the repo requires of them, in words; empty when all can. */
+async function lackingSkills(cfg: AgentsConfig, kinds: ReviewKind[], cwd: string): Promise<string> {
+  const out: string[] = [];
+  for (const k of kinds) {
+    const want = cfg.reviewers?.[k]?.skills ?? [];
+    const have = want.length ? await hostSkills(cwd, cfg.reviewers?.[k]?.claudeArgs) : null;
+    // Unreadable: start it anyway. Its log still has to show the skills.
+    const missing = have ? missingSkills(want, have) : [];
+    if (missing.length) out.push(`the ${k} reviewer needs ${missing.map((x) => '`' + x + '`').join(', ')}`);
+  }
+  return out.join('; ');
 }
 
 /* ---------- context for fresh agents ---------- */
@@ -988,6 +1016,8 @@ async function reviewOutside(s: State, cfg: ReturnType<typeof loadConfig>) {
   }
 }
 
+/** The last "this host lacks a skill" note, so it is written once. */
+let skillsNoted = '';
 /** False: no room in this hour's budget, so nothing else starts on this check either. */
 async function startOutside(s: State, cfg: ReturnType<typeof loadConfig>, was: OutsideReview | undefined, p: OpenPull, again: boolean): Promise<boolean> {
   const sha = p.sha, named = namedIssue(p.body);
@@ -1003,6 +1033,14 @@ async function startOutside(s: State, cfg: ReturnType<typeof loadConfig>, was: O
   const now = Date.now();
   s.launches = (s.launches ?? []).filter((t) => t > now - 3_600_000);
   if (!outsideRoom(s.launches.length, plan.run.length, cfg.budget?.maxRunsPerHour ?? DEFAULT_BUDGET.maxRunsPerHour)) return false;
+
+  const lacking = await lackingSkills(cfg, plan.run, CHECKOUT);
+  if (lacking) {
+    // Another host may have them, so the PR isn't taken.
+    if (skillsNoted !== lacking) { skillsNoted = lacking; note(s, p.number, `not reviewed by this host: ${lacking}, which it doesn't have (docs/AGENTS.md, "Required skills")`); }
+    return true;
+  }
+  skillsNoted = '';
 
   const x: OutsideReview = {
     pr: p.number, issue: linked && !linked.isPr ? named! : p.number, title: p.title, key: `PR-${p.number}`, sha, dir: null,
@@ -1038,8 +1076,8 @@ async function launchOutside(s: State, cfg: ReturnType<typeof loadConfig>, x: Ou
   const ctx = await pack(s, cfg, x.issue, x.title.match(/\b[A-Z]{2,5}-\d+\b/)?.[0] ?? x.key, { pr: x.issue === x.pr ? null : x.pr, history: x.history });
   for (const k of kinds) {
     const rc = { ...DEFAULT_REVIEWERS[k], ...cfg.reviewers?.[k] };
-    const prompt = reviewerPrompt(k, { repo: REPO!, issue: x.issue, title: x.title, pr: x.pr, sha: x.sha, base, sources: rc.sources, scratch, instructions: rc.instructions, pack: ctx, outside: true });
-    const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], cfg.effort), cfg.model);
+    const prompt = reviewerPrompt(k, { repo: REPO!, issue: x.issue, title: x.title, pr: x.pr, sha: x.sha, base, sources: rc.sources, scratch, instructions: rc.instructions, skills: rc.skills, pack: ctx, outside: true });
+    const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...skillTools(rc.skills ?? [], rc.skills?.length ? await hostSkills(x.dir, rc.claudeArgs) : null), ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], cfg.effort), cfg.model);
     const p = claude(x.dir, prompt, args, `${x.key}-review-${k}`);
     x.reviews[k] = { pid: p.pid, log: p.log, verdict: 'running', sha: x.sha };
   }
@@ -1073,9 +1111,12 @@ async function watchOutside(s: State, x: OutsideReview, cfg: ReturnType<typeof l
       note(s, x.pr, `Claude's sign-in on ${HOST} failed, so its reviews go to another host. Sign in with \`claude auth login\`; this host tries again in an hour`);
       return;
     }
-    const v = done ? parseVerdict(done.text) : null;
+    const said = done ? parseVerdict(done.text) : null;
+    // A pass without a skill the team requires is no pass.
+    const skipped = said?.verdict === 'pass' ? unusedSkills(cfg.reviewers?.[k]?.skills ?? [], readLog(rv.log)) : [];
+    const v = skipped.length ? null : said;
     if (!v && !(x.retried ?? []).includes(k)) { (x.retried ??= []).push(k); retry.push(k); continue; }
-    const got = v ?? { verdict: 'fail' as const, findings: [{ title: 'No verdict', detail: `The reviewer ended twice without a verdict. Add the \`${REREVIEW_LABEL}\` label to review this commit again.` }] };
+    const got = v ?? { verdict: 'fail' as const, findings: [{ title: skipped.length ? 'Required skill not used' : 'No verdict', detail: `The reviewer ended twice ${skipped.length ? `without running ${skipped.join(', ')}` : 'without a verdict'}. Add the \`${REREVIEW_LABEL}\` label to review this commit again.` }] };
     // Comment first: if GitHub refuses it, the verdict is read again on the next check.
     await forge.prComment(x.pr, reviewComment(k, x.sha, got, x.round));
     rv.verdict = got.verdict; rv.findings = got.findings;
@@ -1083,7 +1124,7 @@ async function watchOutside(s: State, x: OutsideReview, cfg: ReturnType<typeof l
     note(s, x.pr, `${k} review: ${got.verdict}${got.findings.length ? ` (${got.findings.length} blocking)` : ''}`);
   }
   if (retry.length) {
-    note(s, x.pr, `${retry.join(', ')} review ended without a verdict: started again once`);
+    note(s, x.pr, `${retry.join(', ')} review ended without a verdict that counts: started again once`);
     await launchOutside(s, cfg, x, retry, `origin/${(await forge.pr(x.pr)).base}`);
   }
   if (outsideRunning(x)) {
@@ -1097,7 +1138,7 @@ async function finishOutside(s: State, x: OutsideReview) {
   if (x.dir) { await removeWorktree(x.dir, true); x.dir = null; }
 }
 
-async function observe(r: Run): Promise<Observation> {
+async function observe(r: Run, cfg: AgentsConfig): Promise<Observation> {
   const log = readLog(r.log);
   r.sessionId ??= parseSessionId(log);
   const authorAlive = alive(r.pid);
@@ -1137,7 +1178,12 @@ async function observe(r: Run): Promise<Observation> {
     const limited = usageLimit(done?.text, Date.now(), lastWrite(rv.log));
     if (limited) { limitedUntil = Math.max(limitedUntil ?? 0, limited); limitedReviews.push(k); limitedLog ??= rv.log; continue; }
     reviewers[k] = { alive: alive(rv.pid), result: done ? parseVerdict(done.text) ?? { verdict: 'fail', findings: [{ title: 'No verdict', detail: `The reviewer finished without a JSON verdict. Its last words: ${done.text.slice(-300)}` }] } : null };
+    // A pass without a skill the team requires is no pass. A fail stands: its findings are real, and the fix is reviewed again.
+    const skipped = reviewers[k]!.result?.verdict === 'pass' ? unusedSkills(cfg.reviewers?.[k]?.skills ?? [], readLog(rv.log)) : [];
+    if (skipped.length) reviewers[k] = { alive: false, result: null, skipped };
   }
+  // Starting again stops the others too, so wait for them first.
+  if (REVIEW_KINDS.some((k) => reviewers[k]?.alive)) for (const k of REVIEW_KINDS) if (reviewers[k]?.skipped) reviewers[k] = { alive: true, result: null };
   // A head this host added to the merge queue that the queue took out again without merging it.
   let ejected: Observation['ejected'] = null;
   if (p && p.state === 'OPEN' && r.state === 'ready' && r.queuedSha && r.queuedSha === p.headRefOid) {
@@ -1180,7 +1226,7 @@ async function queueFailure(pr: number): Promise<{ checks: string[]; detail: str
 }
 
 async function watch(s: State, r: Run, cfg: ReturnType<typeof loadConfig>, lim: { maxFixRounds: number; stallMinutes: number }) {
-  const o = await observe(r);
+  const o = await observe(r, cfg);
   try { await watchRun(s, r, o, cfg, lim); } finally { if (reviewsEveryPr(cfg)) await postRunStatus(s, r, o); }
 }
 /** The `mission-control/reviews` status on the head of a run's PR: written when it changes, and again while it is pending so no other host takes the PR. */
@@ -1344,10 +1390,12 @@ async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<
     }
     case 'review': {
       if (a.restart) {
-        // One reviewer hung: only the reviewers without a verdict on this head start again.
+        // One reviewer hung, or skipped a required skill: only the reviewers without a verdict on this head start again.
         for (const k of REVIEW_KINDS) if (r.reviews[k]?.verdict === 'running') { stop(r.reviews[k]!.pid); delete r.reviews[k]; }
         (r.reviewRestarts ??= []).push(a.sha);
-        note(s, r.issue, `a reviewer wrote nothing for ${REVIEW_STALL_MINUTES} minutes, so it was stopped; starting it again on ${a.sha.slice(0, 7)}`);
+        const skipped = REVIEW_KINDS.filter((k) => o.reviewers[k]?.skipped);
+        note(s, r.issue, skipped.length ? `${skipped.map((k) => `the ${k} reviewer passed without running ${o.reviewers[k]!.skipped!.join(', ')}`).join('; ')}: starting again on ${a.sha.slice(0, 7)}`
+          : `a reviewer wrote nothing for ${REVIEW_STALL_MINUTES} minutes, so it was stopped; starting it again on ${a.sha.slice(0, 7)}`);
       }
       // Bring the worktree to the PR head the reviewers should see.
       await run$('git', ['-C', r.dir, 'fetch', '-q', 'origin', r.branch]).catch(() => undefined);
@@ -1359,6 +1407,13 @@ async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<
       const plan = cfg.fewerReviews === false
         ? { run: [...REVIEW_KINDS], kept: {} as Partial<Record<ReviewKind, string>> }
         : reviewsToRun({ uiPaths: cfg.uiPaths, sha: a.sha, reviews: r.reviews, prFiles: await changed(`origin/${base}...${a.sha}`), sinceUiPass: uiPass && uiPass !== a.sha ? await changed(`${uiPass}..${a.sha}`) : null });
+      const lacking = await lackingSkills(cfg, plan.run, r.dir);
+      if (lacking) {
+        // Asked again on every check, so it goes on by itself once they are installed.
+        const why = `${HOST} can't review ${prRef(o.pr!.number)}: ${lacking}, which this host doesn't have. Install it there for the account that runs the orchestrator, and the review starts on the next check (docs/AGENTS.md, "Required skills").`;
+        if (r.state !== 'needs-you' || r.note !== why) await setState(s, r, 'needs-you', why);
+        return;
+      }
       if (plan.run.length && !(await allow(s, cfg, r, 'review', plan.run.length, a.sha))) return;
       for (const k of REVIEW_KINDS) {
         const why = plan.kept[k]; if (!why) continue;
@@ -1377,8 +1432,8 @@ async function act(s: State, r: Run, a: Action, o: Observation, cfg: ReturnType<
       const ctx = await pack(s, cfg, r.issue, r.key, r);
       for (const k of plan.run) {
         const rc = { ...DEFAULT_REVIEWERS[k], ...cfg.reviewers?.[k] };
-        const prompt = reviewerPrompt(k, { repo: REPO!, issue: r.issue, title: r.title, pr: o.pr!.number, sha: a.sha, base: `origin/${base}`, sources: rc.sources, scratch, instructions: rc.instructions, pack: ctx });
-        const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], r.effort ?? cfg.effort), r.model ?? cfg.model);
+        const prompt = reviewerPrompt(k, { repo: REPO!, issue: r.issue, title: r.title, pr: o.pr!.number, sha: a.sha, base: `origin/${base}`, sources: rc.sources, scratch, instructions: rc.instructions, skills: rc.skills, pack: ctx });
+        const args = withModel(withEffort(['--allowedTools', ...REVIEWER_TOOLS[k], ...skillTools(rc.skills ?? [], rc.skills?.length ? await hostSkills(r.dir, rc.claudeArgs) : null), ...words().reviewTools, '--disallowedTools', ...REVIEWER_DENY, ...words().reviewDeny, ...(rc.claudeArgs ?? [])], r.effort ?? cfg.effort), r.model ?? cfg.model);
         const p = claude(r.dir, prompt, args, `${r.key}-review-${k}`);
         r.reviews[k] = { pid: p.pid, log: p.log, verdict: 'running', sha: a.sha };
       }

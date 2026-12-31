@@ -95,7 +95,7 @@ export interface Observation {
   pr: { number: number; state: 'open' | 'closed' | 'merged'; headSha: string } | null;
   /** null while checks are still running. */
   ci: { ok: boolean; failing: string[] } | null;
-  reviewers: Partial<Record<ReviewKind, { alive: boolean; result: { verdict: 'pass' | 'fail'; findings: Finding[] } | null; /** It went quiet too long and was stopped. */ stalled?: boolean }>>;
+  reviewers: Partial<Record<ReviewKind, { alive: boolean; result: { verdict: 'pass' | 'fail'; findings: Finding[] } | null; /** It went quiet too long and was stopped. */ stalled?: boolean; /** It passed the PR without running these required skills, so its pass doesn't count. */ skipped?: string[] }>>;
   /** The PR conflicts with its base branch. */
   conflict?: boolean;
   /** The PR is behind its base branch, and the base branch's rules require it to be up to date before merging. */
@@ -172,19 +172,29 @@ export function step(run: Run, o: Observation, lim: Limits): Action[] {
   const sha = o.pr.headSha;
   if (run.reviewedSha !== sha) return isOwnSync(run, o) ? [{ do: 'carry', sha }] : [{ do: 'review', sha }];
 
-  // A reviewer that hung was stopped: start fresh reviewers on this head once; a second hang counts as a crash below.
-  if (REVIEW_KINDS.some((k) => o.reviewers[k]?.stalled) && !(run.reviewRestarts ?? []).includes(sha)) return [{ do: 'review', sha, restart: true }];
+  // A reviewer that hung was stopped, or passed without a required skill: start fresh reviewers on this head once; a second hang counts as a crash below.
+  if (REVIEW_KINDS.some((k) => o.reviewers[k]?.stalled || o.reviewers[k]?.skipped) && !(run.reviewRestarts ?? []).includes(sha)) {
+    // Verdicts the others gave meanwhile stand: record them first, so only the rest starts again.
+    const given = Object.fromEntries(REVIEW_KINDS.flatMap((k) => (o.reviewers[k]?.result && run.reviews[k]?.verdict !== o.reviewers[k]!.result!.verdict ? [[k, o.reviewers[k]!.result!]] : [])));
+    return [...(Object.keys(given).length ? [{ do: 'record-reviews' as const, results: given }] : []), { do: 'review', sha, restart: true }];
+  }
   const running = REVIEW_KINDS.filter((k) => o.reviewers[k]?.alive);
   const results: Partial<Record<ReviewKind, { verdict: 'pass' | 'fail'; findings: Finding[] }>> = {};
   for (const k of REVIEW_KINDS) {
     const r = o.reviewers[k]?.result;
     if (r) results[k] = r;
+    else if (o.reviewers[k]?.skipped) continue;
     else if (!o.reviewers[k]?.alive && run.reviews[k]?.verdict === 'running') results[k] = { verdict: 'fail', findings: [{ title: 'Reviewer crashed', detail: 'The reviewer stopped without a verdict. Treating this as a failed review so a person looks.' }] };
   }
   const newly = REVIEW_KINDS.filter((k) => results[k] && run.reviews[k]?.verdict !== results[k]!.verdict);
   const acts: Action[] = newly.length ? [{ do: 'record-reviews', results }] : [];
   // The re-run of this head went green: those checks flaked.
   if (o.ci?.ok && run.rerun?.sha === sha) acts.push({ do: 'flake', checks: run.rerun.checks });
+  // Twice without a skill the team requires: a person looks, because the author can't fix that.
+  const skipped = REVIEW_KINDS.filter((k) => o.reviewers[k]?.skipped);
+  if (skipped.length && !running.length) {
+    return run.state === 'needs-you' ? acts : [...acts, { do: 'state', state: 'needs-you', note: `${skipped.map((k) => `The ${k} reviewer passed ${sha.slice(0, 7)} twice without running ${o.reviewers[k]!.skipped!.map((x) => '`' + x + '`').join(', ')}`).join('. ')}, which \`agents.reviewers\` requires, so its pass doesn't count. Check that the skill works in a Claude session on this host, or take it out of the list. The next commit is reviewed afresh.` }];
+  }
   if (running.length || REVIEW_KINDS.some((k) => !results[k] && run.reviews[k]?.verdict !== 'pass' && run.reviews[k]?.verdict !== 'fail')) {
     return run.state === 'reviewing' ? acts : [...acts, { do: 'state', state: 'reviewing' }];
   }

@@ -208,6 +208,8 @@ export interface SlackConfig {
 export interface ReviewerConfig {
   /** Files the reviewer reads as the source of truth (globs allowed). */
   sources: string[];
+  /** Skills this reviewer must run, such as security-review. Its pass counts only when its log shows each one ran (orchestrator/skills.ts). */
+  skills?: string[];
   /** Extra instructions, such as how to start the app for screenshots. */
   instructions?: string;
   claudeArgs?: string[];
