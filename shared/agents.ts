@@ -4,6 +4,7 @@
  * orchestrator (on an agent host) never need to reach each other directly.
  *
  *   mc:queued                       the maintainer asked for this issue to be worked on (Send to Claude)
+ *   mc:queued:<name>                the same, but only for the host started with --queue <name>
  *   agent:<name>                    an agent has claimed it (written by the repo's own start script)
  *   agent-state:<state>             what that agent is doing now (AgentState)
  *   review:<kind>:<verdict>         the latest verdict of each fresh reviewer (spec, ui, code)
@@ -31,6 +32,12 @@ export const owners = (): string => (/s$/i.test(ownerName) ? `${ownerName}'` : `
 export const Owners = (): string => { const o = owners(); return o.charAt(0).toUpperCase() + o.slice(1); };
 
 export const QUEUED_LABEL = 'mc:queued';
+/** The label a host reads its issues from: the shared queue, or with --queue <name> a queue of its own that no other host reads. */
+export const queueLabel = (name?: string) => name ? `${QUEUED_LABEL}:${name}` : QUEUED_LABEL;
+/** Whether a label queues an issue, in the shared queue or in a host's own. */
+export const isQueueLabel = (label: string) => label === QUEUED_LABEL || label.startsWith(QUEUED_LABEL + ':');
+/** A queue name that fits in a label (GitHub allows 50 characters). */
+export const isQueueName = (name: string | undefined) => !!name && /^[a-z0-9][a-z0-9-]{0,29}$/.test(name);
 
 /** Per-issue overrides of the repo's agents.model and agents.effort, as issue labels. */
 export const MODEL_LABEL = 'mc:model:';
@@ -181,7 +188,7 @@ export interface AgentInfo {
 
 /** Read an issue's agent labels. */
 export function agentInfo(labels: string[]): AgentInfo {
-  const info: AgentInfo = { name: null, queued: labels.includes(QUEUED_LABEL), state: null, reviews: {} };
+  const info: AgentInfo = { name: null, queued: labels.some(isQueueLabel), state: null, reviews: {} };
   for (const l of labels) {
     if (l.startsWith('agent:')) info.name = l.slice(6);
     else if (l.startsWith('agent-state:')) { const s = l.slice(12); if (isAgentState(s)) info.state = s; }

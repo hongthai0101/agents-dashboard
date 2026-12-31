@@ -72,7 +72,7 @@ export function glNotes(notes: GlNote[], webUrl: string): ForgeComment[] {
     id: n.id, body: n.body ?? '', created_at: n.created_at, html_url: webUrl ? `${webUrl}#note_${n.id}` : undefined,
     // Not author.bot: replies the dashboard posts with a project or group token come from a bot user, and they are the
     // maintainer's decisions. The agent- prefixes and the <!-- mc --> marker tell agents' and the orchestrator's apart.
-    user: { type: 'User' },
+    user: { type: 'User', ...(n.author?.username ? { login: n.author.username } : {}) },
   }));
 }
 

@@ -106,6 +106,8 @@ describe('agents protocol', () => {
     expect(agentInfo(['agent:dev-mac-1', 'agent-state:reviewing', 'review:spec:pass', 'review:ui:fail', 'review:code:running', 'module:pay']))
       .toEqual({ name: 'dev-mac-1', queued: false, state: 'reviewing', reviews: { spec: 'pass', ui: 'fail', code: 'running' } });
     expect(agentInfo(['mc:queued']).queued).toBe(true);
+    expect(agentInfo(['mc:queued:dana']).queued).toBe(true);
+    expect(agentInfo(['mc:queuedish']).queued).toBe(false);
     expect(agentInfo(['agent-state:bogus']).state).toBeNull();
   });
   it('decides who can be sent to Claude', () => {

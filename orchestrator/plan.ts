@@ -3,7 +3,7 @@
  * index.ts gathers observations, calls these, and carries out what they return.
  */
 import type { AgentState, ReviewKind, Verdict } from '../shared/agents';
-import { REVIEW_KINDS, Owners, agentThread, owner, type ThreadComment } from '../shared/agents';
+import { REVIEW_KINDS, Owners, isQueueLabel, agentThread, owner, type ThreadComment } from '../shared/agents';
 import { globToRegExp, shouldRerun } from './autopilot';
 import { forge, prRef } from '../shared/forge';
 
@@ -35,6 +35,8 @@ export interface Run {
   effort?: string;
   /** The maintainer's comments not yet passed to the author agent. */
   peNotes?: string[];
+  /** Who wrote the waiting `peNotes`, for the log line when they reach the agent. */
+  peFrom?: string[];
   /** The author already got its one "you stopped without a PR" nudge since the maintainer last answered. */
   nudged?: boolean;
   /** The author's process that was stopped for hanging (no output for `hungMinutes`), so it is stopped once and resumed once. */
@@ -65,6 +67,8 @@ export interface Run {
   /** The head commit already added to the merge queue, so it is added once, and when (ms). */
   queuedSha?: string;
   queuedAt?: number;
+  /** The head commit that carried `mc:merge` (--merge-label), so it is added once: a person who takes it off is not overruled. */
+  mergeLabelSha?: string;
   /** The head the merge queue took out once already and that went back to the agent, so a second ejection stops for the maintainer. */
   ejectedSha?: string;
   /** The mission-control/reviews status last written for this run's PR (`<sha>:<state>`), and when (outside.ts). */
@@ -300,11 +304,11 @@ export function ejectPrompt(issue: number, pr: number, e: { checks: string[]; de
  */
 export function dispatchCandidates(issues: { number: number; labels: string[]; assignees: number; openSubIssues: number; milestone: number | null; milestoneTitle?: string | null; isPr?: boolean }[],
   o: { exclude?: string[]; milestones?: string[] }): number[] {
-  const always = ['mc:queued', 'mc:paused', 'mc:orchestrator', 'mc:main-fix', 'mc:repairing', 'status:in-progress', 'type:design'];
+  const always = ['mc:paused', 'mc:orchestrator', 'mc:main-fix', 'mc:repairing', 'status:in-progress', 'type:design'];
   const ex = new Set([...always, ...(o.exclude ?? [])]);
   const prio = (ls: string[]) => { const p = ls.map((l) => l.match(/^priority:P(\d+)$/)?.[1]).find((x) => x !== undefined); return p === undefined ? 9 : Number(p); };
   return issues
-    .filter((i) => !i.isPr && !i.assignees && !i.openSubIssues && !i.labels.some((l) => ex.has(l) || l.startsWith('agent-state:')))
+    .filter((i) => !i.isPr && !i.assignees && !i.openSubIssues && !i.labels.some((l) => ex.has(l) || isQueueLabel(l) || l.startsWith('agent-state:')))
     .filter((i) => !o.milestones?.length || (!!i.milestoneTitle && o.milestones.some((m) => i.milestoneTitle!.startsWith(m))))
     .sort((a, b) => nextRank(a.labels) - nextRank(b.labels) || (a.milestone ?? 1e9) - (b.milestone ?? 1e9) || prio(a.labels) - prio(b.labels) || a.number - b.number)
     .map((i) => i.number);

@@ -9,7 +9,7 @@ import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIss
 const run$ = promisify(execFile);
 
 interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
-type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string } };
+type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string } };
 type Pull = RestPull & { node_id: string; title: string; base: { ref: string }; head: { ref: string; sha: string; repo?: { full_name: string } | null }; labels: { name: string }[] };
 
 const toIssue = (i: GhIssue): ForgeIssue => ({
