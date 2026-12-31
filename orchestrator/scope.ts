@@ -11,7 +11,8 @@
  *   mine            issues of the GitHub account this host's `gh` is signed in as
  *   alice,bob       issues of these GitHub logins (for a shared bot account on a cloud host, say)
  */
-export const OWNER_LABEL_PREFIX = 'mc:owner:';
+import { issueOwners, OWNER_LABEL_PREFIX } from '../shared/hosts';
+export { issueOwners, OWNER_LABEL_PREFIX };
 
 export type IssueScope = { all: true } | { all: false; logins: string[] };
 
@@ -30,17 +31,6 @@ export function resolveScope(raw: string | undefined | null, me: string | null):
   if (p.all) return p;
   const logins = [...new Set([...p.logins, ...(p.mine && me ? [me.toLowerCase()] : [])])];
   return { all: false, logins };
-}
-
-/** The people an issue belongs to: its mc:owner: labels, else its author. Lower case. */
-export function issueOwners(issue: { user?: { login: string } | null; labels: ({ name: string } | string)[] }): string[] {
-  const named = issue.labels
-    .map((l) => (typeof l === 'string' ? l : l.name))
-    .filter((n) => n.toLowerCase().startsWith(OWNER_LABEL_PREFIX))
-    .map((n) => n.slice(OWNER_LABEL_PREFIX.length).trim().replace(/^@/, '').toLowerCase())
-    .filter(Boolean);
-  if (named.length) return [...new Set(named)];
-  return issue.user?.login ? [issue.user.login.toLowerCase()] : [];
 }
 
 /** Whether this host works on the issue. */

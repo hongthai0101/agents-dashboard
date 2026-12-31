@@ -34,7 +34,7 @@ import { githubForge } from './forge-github';
 import { gitlabForge } from './forge-gitlab';
 import { trustedForge } from './trust';
 import {
-  AGENT_STATES, Owner, agentThread, PAUSED_LABEL, isQueueName, queueLabel, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
+  AGENT_STATES, Owner, agentThread, PAUSED_LABEL, isQueueName, mergeStatuses, queueLabel, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
 } from '../shared/agents';
 import { AUTO_PROCEED_PROTECT, BUSY, autoProceed, startRemoves, hostMaxParallel, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, reopenFailed, reviewsToRun, refundReview, chargeLaunches, failingChecks, holdExpired, rankRepairs, repairTurns, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, dispatchCandidates, ejectedFromQueue, queueRuns, failedQueueJobs, type QueueJob, checkBuckets, closingPr, codeChanged, pinnedCommit, inSystemService, prCi, runPr, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
@@ -44,6 +44,7 @@ import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
 import { CLAIM_REFRESH_MS, REREVIEW_LABEL, REVIEWS_CONTEXT, REVIEW_SLOTS, RELEASED, SIGNED_OUT_MS, headsSeen, namedIssue, outsideCandidates, outsideRoom, readStatuses, reviewEnv, reviewState, signedOut, statusText, type Heads, type OutsideReview, type ReviewState } from './outside';
 import { MC_MARK, answeredNote, appendDecisions, commentAuthor, commentedNote, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
+import { assignmentLapsed, hostSettings, isWanted, poolHosts, wantedHosts } from '../shared/hosts';
 import { describeScope, inScope, issueOwners, resolveScope, type IssueScope } from './scope';
 import { answers, listen, notify, slackApi, slackOn, takeTokens, type Notice, type Waiting } from './slack';
 import { MERGE_LABEL, mergeLabelCheck, autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
@@ -233,9 +234,10 @@ function loadConfig(): Required<Pick<AgentsConfig, 'maxParallel' | 'start' | 'cl
   TRUSTED = a.trustedCommenters ?? [];
   GRAPH_TRIAL = a.graphTrial === true;
   GRAPH_ENV = a.graphTrialEnv || 'MC_CODE_GRAPH';
+  const slots = hostSettings(HOST, a.hosts).maxParallel;
   const c = { maxParallel: 3, start: defaultStart(), claudeArgs: ['--permission-mode', 'acceptEdits'], maxFixRounds: 2, stallMinutes: 30, decisionsFile: 'docs/product/decisions.md', effort: 'high', ...a };
   // Every author run gets the effort level (default high) and the model, if set, unless claudeArgs already sets them.
-  return { ...c, ...(ALL_REVIEWS ? { fewerReviews: false } : {}), claudeArgs: withModel(withEffort(c.claudeArgs, c.effort), c.model), maxParallel: hostMaxParallel({ host: HOST, flag: MAX_PARALLEL, perHost: a.hostMaxParallel, repo: c.maxParallel }) };
+  return { ...c, ...(ALL_REVIEWS ? { fewerReviews: false } : {}), claudeArgs: withModel(withEffort(c.claudeArgs, c.effort), c.model), maxParallel: hostMaxParallel({ host: HOST, flag: MAX_PARALLEL, perHost: { ...a.hostMaxParallel, ...(slots === undefined ? {} : { [HOST]: slots }) }, repo: c.maxParallel }) };
 }
 
 /** This host's scope for this check: the --issues flag, else agents.issueScope, else every issue. */
@@ -246,6 +248,10 @@ function scopeNow(cfg: AgentsConfig, s?: State): IssueScope {
   if (s && said !== lastScope) { if (lastScope) note(s, null, `now working on ${said}`); lastScope = said; }
   return scope;
 }
+
+/** Whether this host may start the issue, by its mc:host: labels or the repo's assign rules. A host with its own queue was chosen by that queue's label. */
+const mayStart = (cfg: AgentsConfig, labels: string[]): boolean =>
+  OWN_QUEUE || isWanted(wantedHosts(labels, cfg), { host: HOST, tags: hostSettings(HOST, cfg.hosts).tags });
 
 /* ---------- state ---------- */
 interface State {
@@ -697,7 +703,28 @@ async function tick(s: State) {
   // 1. The queue, and each item's dependencies.
   // Only this host's people's issues (agents.issueScope / --issues): the rest stay queued for their own hosts.
   const scope = scopeNow(cfg, s);
-  const queued = (await forge.openIssues(QUEUE_LABEL)).filter((i) => !s.runs.some((r) => r.issue === i.number) && inScope(scope, i));
+  const waiting = (await forge.openIssues(QUEUE_LABEL)).filter((i) => !s.runs.some((r) => r.issue === i.number));
+  const names = (i: (typeof waiting)[number]) => i.labels.map((l) => l.name);
+  for (const i of waiting) {
+    if (inScope(scope, i) || OWN_QUEUE || !wantedHosts(names(i), cfg).some((w) => w.toLowerCase() === HOST.toLowerCase()) || s.blockedNoted[i.number] === 'scope') continue;
+    s.blockedNoted[i.number] = 'scope';
+    note(s, i.number, `assigned to this host, which only works on ${describeScope(scope)}: stays queued`);
+  }
+  const queued = waiting.filter((i) => inScope(scope, i) && mayStart(cfg, names(i)));
+  // Issues meant for a machine that has been offline too long (agents.assignFallbackMinutes).
+  const lapsed = new Set<number>();
+  const elsewhere = cfg.assignFallbackMinutes ? waiting.filter((i) => inScope(scope, i) && !mayStart(cfg, names(i))) : [];
+  if (elsewhere.length) {
+    const seen = (await forge.openIssues(STATUS_LABEL)).map((i) => decodeStatus(i.body)).filter((x): x is OrchestratorStatus => !!x);
+    const hosts = poolHosts(mergeStatuses(seen), cfg);
+    for (const i of elsewhere) {
+      const wanted = wantedHosts(names(i), cfg);
+      if (hosts.some((h) => h.online && isWanted(wanted, h))) continue;
+      const req = [...await forge.issueComments(i.number)].reverse().find((c) => c.body.startsWith('agent-request:'));
+      if (!assignmentLapsed({ wanted, hosts, minutes: cfg.assignFallbackMinutes, requestedAt: req?.created_at })) continue;
+      lapsed.add(i.number); queued.push(i);
+    }
+  }
   const queue: { issue: number; key: string; title: string; requestedAt: string; waitingOn: number[]; rank: number; note?: string }[] = [];
   for (const i of queued) {
     const blockers = await forge.blockedBy(i.number).catch(() => []);
@@ -737,6 +764,7 @@ async function tick(s: State) {
     const now = await forge.issue(n).catch(() => null);
     if (!now || now.state !== 'open' || !now.labels.some((l) => l.name === QUEUE_LABEL)) { note(s, n, 'skipped: no longer queued (another orchestrator host may have taken it)'); continue; }
     if (!inScope(scope, now)) { note(s, n, 'skipped: handed to someone else (mc:owner:)'); continue; }
+    if (!lapsed.has(n) && !mayStart(cfg, now.labels.map((l) => l.name))) { note(s, n, 'skipped: assigned to another machine (mc:host:)'); continue; }
     try {
       // MC_PROJECT: the GitLab start script names the project instead of letting glab guess among the checkout's remotes.
       const out = await run$('bash', ['-lc', cfg.start.replace(/\{n\}/g, String(n))], { cwd: CHECKOUT, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, MC_PROJECT: REPO! } });
@@ -751,6 +779,7 @@ async function tick(s: State) {
       // Comments before the start are already in the context pack; only later ones are new decisions.
       s.seen[`run:${n}`] = Math.max(0, ...(await comments(n, null)).map((c) => c.id));
       await labels(n, ['agent-state:working'], startRemoves(now.labels.map((l) => l.name), QUEUE_LABEL));
+      if (lapsed.has(n)) note(s, n, `its machine (${wantedHosts(now.labels.map((l) => l.name), cfg).join(' or ')}) has been offline for over ${cfg.assignFallbackMinutes} minutes, so ${HOST} took it`);
       note(s, n, `started: agent ${where.name} on ${where.branch}${own.model || own.effort ? ` (${[own.model, own.effort && own.effort + ' effort'].filter(Boolean).join(', ')})` : ''}`);
     } catch (e) {
       const err = e as { stdout?: string; stderr?: string; message: string };
@@ -811,7 +840,7 @@ async function autoDispatch(s: State, cfg: ReturnType<typeof loadConfig>, want: 
   const ad = cfg.autoDispatch!;
   // Only this host's people's issues: another person's backlog is theirs to dispatch.
   const scope = scopeNow(cfg);
-  const open = (await forge.allOpenIssues()).filter((i) => inScope(scope, i));
+  const open = (await forge.allOpenIssues()).filter((i) => inScope(scope, i) && mayStart(cfg, i.labels.map((l) => l.name)));
   const ranked = dispatchCandidates(open.map((i) => ({
     number: i.number, labels: i.labels.map((l) => l.name), assignees: i.assignees.length, isPr: false, openSubIssues: i.openSubIssues,
     milestone: i.milestone?.number ?? null, milestoneTitle: i.milestone?.title ?? null,
@@ -1688,6 +1717,8 @@ function usage(): UsageSummary | undefined {
 
 async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { issue: number; key: string; waitingOn: number[] }[]) {
   const spend = usage();
+  const scope = scopeNow(cfg);
+  const tags = hostSettings(HOST, cfg.hosts).tags;
   const status: OrchestratorStatus = {
     host: HOST, at: new Date().toISOString(), intervalSeconds: wait, maxParallel: cfg.maxParallel,
     agents: s.runs.map((r) => ({ issue: r.issue, key: r.key, name: r.name, state: r.state, round: r.round, pr: r.pr, since: r.since, note: r.note })),
@@ -1695,7 +1726,8 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
     log: s.log.slice(0, 25),
     ...(s.statusIssue ? { issue: s.statusIssue } : {}), restartable: SUPERVISED, ...(s.holdStarts ? { startsOnHold: true } : {}),
     ...(spend ? { usage: spend } : {}),
-    ...(scopeNow(cfg).all ? {} : { scope: describeScope(scopeNow(cfg)) }),
+    ...(scope.all ? {} : { scope: describeScope(scope), scopeLogins: scope.logins }),
+    assigns: true, ...(tags?.length ? { tags } : {}), ...(OWN_QUEUE ? { ownQueue: QUEUE } : {}),
   };
   const fingerprint = JSON.stringify({ ...status, at: '', intervalSeconds: 0 });
   changed = fingerprint !== s.lastStatus;

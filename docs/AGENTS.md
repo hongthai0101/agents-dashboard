@@ -45,6 +45,9 @@ Add an `agents` block to the repo's `.github/control-center.json`:
 | `trustedCommenters` | GitHub logins whose comments count although they can't write to the repository, e.g. `["pam"]` for a product manager with read access. See [Whose comments count](#whose-comments-count). |
 | `maxParallel` | Agents that run at once on each orchestrator host (default 3; a host can override it with `--max-parallel`). Each agent has its own worktree, dev server and Docker stack, so memory, your Claude plan's limits and CI capacity set the real ceiling. |
 | `hostMaxParallel` | Agent slots per host, by the host name its heartbeat shows, e.g. `{ "build-box": 5, "dev-mac": 0 }`. It wins over `maxParallel` and the host's `--max-parallel`, and is read on every check, so you can slow a host down (or stop new starts with 0) without restarting or redeploying it. Running agents finish; only new starts wait. |
+| `hosts` | What each host is, by the host name its heartbeat shows: `{ "build-box": { "tags": ["linux"], "maxParallel": 5 } }`. Tags let an issue ask for a kind of machine. `maxParallel` here wins over `hostMaxParallel`. See [Which machine builds an issue](#which-machine-builds-an-issue). |
+| `assign` | Rules that send issues with a label to a machine: `[{ "label": "area:ios", "host": "macos" }]`, where `host` is a host name or a tag. An issue's own `mc:host:` label wins. |
+| `assignFallbackMinutes` | How long an issue waits for a machine that is offline before any host may take it. Unset: it waits. |
 | `issueScope` | Whose issues each host works on: `"all"` (default), `"mine"` (issues opened by the GitHub account the host's `gh` is signed in as) or a comma list of GitHub logins (`"alice,bob"`). A label `mc:owner:<login>` hands an issue to that person instead of its author. A host's `--issues` flag wins. With a scope, a host starts and auto-dispatches only its people's issues and leaves the rest queued for their own hosts. See *Each person's hosts run their own issues* below. |
 | `maxWorktrees` | Most runs on one host at once, including ones waiting for review, the repair queue or you (default 9, the template start script's limit). Each run keeps its worktree until its PR merges, so no new agent starts past this, instead of the start command failing. |
 | `repairLanes` | Failing PRs fixed at once across all hosts (default 1). A free lane goes only to a PR whose files touch no PR already being fixed, so parallel fixes don't conflict. |
@@ -211,12 +214,40 @@ Every author and reviewer is a brand-new Claude session, so everything it needs 
 - **Your comments are decisions.** Any comment you write by hand on the issue or PR (no `agent-` prefix, no orchestrator marker) is passed to the author on its next run. If the agent is waiting on you (needs-you or ready), your comment resumes it and forces a fresh review.
 - **Decision log.** A separate scribe session reads your new comments, picks out the decisions, and appends them as `D-###` rows to `decisionsFile` on the rolling branch `mc/decisions`, with one PR titled "Record decisions from the maintainer's comments" that you merge. Until it merges, later agents still get those rows in their context pack. The source issue gets a comment naming the new IDs.
 
+## Which machine builds an issue
+
+Any host may start any queued issue, unless the issue has a label `mc:host:<name or tag>` or matches an `assign` rule. Then only
+the host with that name, or the hosts with that tag, start it. Names and tags are compared without regard to case. Auto-dispatch
+follows the same rule: a host queues only issues it may start itself.
+
+- **Choosing.** With two or more known hosts, **Send to Claude** has a **Machine** list. To choose by hand, add the `mc:host:`
+  label before `mc:queued`, or a host may take the issue in between.
+- **No host online for it.** The issue stays queued, and Mission Control says what it waits for. With `assignFallbackMinutes`, any
+  host may take it once its machines have been offline that long, counted from when it was sent if that was later. A machine
+  that is online but busy never loses its issues this way.
+- **Older hosts.** A host on an older version ignores the label and starts the issue anyway. The Machine list stays hidden until
+  every online host reads the label, so update them all first. The repo's `assign` rules have the same limit, and nothing
+  hides those.
+- **Hosts with their own queue** (`--queue <name>`) take what that queue holds, whatever `mc:host:` says.
+
+**Moving an issue that has started.** The agent's worktree and session are on its host, so moving means a fresh agent elsewhere:
+
+1. Push what the agent has, if you want to keep it: ask for that in a comment on the issue. Then add `mc:paused` and wait until
+   its run ends.
+2. Comment `agent-release: <claimer>`, with the name from the issue's `agent-claim:` comment.
+3. Remove `mc:paused`, `status:in-progress`, the assignee and the `agent:*` and `agent-state:*` labels.
+4. Add the new `mc:host:` label, then send the issue again.
+
+The new agent continues on the pushed branch if there is one. This needs Mission Control's own start script, or one that
+understands `agent-release:` the same way. If you copied the template before it did, copy it again.
+
 ## Labels
 
 | Label | Written by | Meaning |
 |---|---|---|
 | `mc:queued` | Mission Control | Waiting for the orchestrator |
 | `mc:queued:<name>` | The maintainer | Waiting for the host started with `--queue <name>`; other hosts leave it alone |
+| `mc:host:<name or tag>` | Mission Control (Send to Claude) or you | Only that host, or a host with that tag, may start the issue |
 | `mc:model:<id>` | Mission Control (Send to Claude) or you | This issue's author and reviewers use that Claude model instead of the repo's `model`, such as `mc:model:claude-sonnet-5-5`. Read when its agent starts |
 | `mc:effort:<level>` | Mission Control (Send to Claude) or you | This issue's author and reviewers use that effort level (`low` … `max`) instead of the repo's `effort`. Read when its agent starts |
 | `agent:<name>` | the repo's start script | Which agent holds the issue |

@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildGraph, detectConfig, issueText, validateConfig } from '../shared/adapter';
 import { QUEUED_LABEL, STATUS_LABEL, agentThread, insiderComments, runSettingLabels, decodeStatus, dispatchCheck, isOnline, mergeStatuses, type OrchestratorStatus } from '../shared/agents';
+import { HOST_LABEL, assignProblem, isHostTarget, issueOwners, poolHosts } from '../shared/hosts';
 import type { RepoPayload, RepoSummary } from '../shared/types';
 import { registerDemo } from './demo';
 import { parseConfigs, privateConfig, readTemplate } from './configs';
@@ -227,17 +228,22 @@ app.post('/api/repos/:owner/:name/dispatch', async (c) => {
   const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
   // JSON only: a cross-site form can't send this content type without a CORS preflight, which we never allow.
   if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'Send JSON.' }, 415);
-  const body = (await c.req.json().catch(() => ({}))) as { issues?: unknown; note?: unknown; model?: unknown; effort?: unknown };
+  const body = (await c.req.json().catch(() => ({}))) as { issues?: unknown; note?: unknown; model?: unknown; effort?: unknown; host?: unknown };
   // Optional per-issue model and effort, sent as mc:model:* / mc:effort:* labels; anything not recognised is dropped.
   const own = runSettingLabels(body);
   const issues = Array.isArray(body.issues) ? [...new Set(body.issues.filter((n): n is number => Number.isInteger(n) && (n as number) > 0))] : [];
+  // The machine that should build them: a host or a tag, sent as mc:host:*. Unlike a model, a bad one is an error, not dropped.
+  const target = body.host === undefined || body.host === '' ? null : body.host;
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 2000) : '';
   if (!REPO_RE.test(repo) || !issues.length || issues.length > 25) return c.json({ error: 'Send between 1 and 25 issue numbers.' }, 400);
+  if (target !== null && !isHostTarget(target)) return c.json({ error: 'A host or tag has letters, digits, dots, dashes and underscores, at most 42.' }, 400);
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
     const { payload } = await loadRepo(repo);
     if (!payload.config.agents?.dispatch) return c.json({ error: `Send to Claude is off for this repository. Add "agents": { "dispatch": true } to its ${h.configFile}.` }, 403);
+    const agents = payload.config.agents;
+    const pool = target ? poolHosts(mergeStatuses(await statuses(h, repo)), agents) : [];
     const results = [];
     // Read a few at a time (25 one after another could outlast a gateway); the writes below stay one by one, as GitHub asks.
     const ready = new Map<number, Awaited<ReturnType<Host['fetchReadiness']>>>();
@@ -247,6 +253,10 @@ app.post('/api/repos/:owner/:name/dispatch', async (c) => {
       const blockers = r.openBlockers.map((b) => b.number);
       const check = dispatchCheck({ ...r, openBlockers: blockers }, stageOf(payload, n));
       if (!check.ok) { results.push({ issue: n, queued: false, reason: check.reason }); continue; }
+      const refused = target && assignProblem(target, pool, agents, { labels: r.labels.map((l) => l.name), owners: issueOwners(r) });
+      if (refused) { results.push({ issue: n, queued: false, reason: refused }); continue; }
+      // The machine first: a host that checks in between must not see a queued issue without it.
+      if (target) await h.addLabels(repo, n, [HOST_LABEL + target]);
       await h.addLabels(repo, n, [QUEUED_LABEL, ...own]);
       await h.addComment(repo, n, [
         `agent-request: mission-control (queued ${new Date().toISOString()})`,
@@ -300,6 +310,10 @@ app.post('/api/repos/:owner/:name/issues/:number/reply', async (c) => {
   }
 });
 
+/** Each host's latest heartbeat. */
+const statuses = async (h: Host, repo: string): Promise<OrchestratorStatus[]> =>
+  (await brief(`status:${repo}`, () => h.fetchStatusBodies(repo, STATUS_LABEL))).map(decodeStatus).filter((s): s is OrchestratorStatus => !!s);
+
 /** The orchestrators' latest heartbeats (agents, queue, recent log), merged over every host. */
 app.get('/api/repos/:owner/:name/orchestrator', async (c) => {
   const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
@@ -308,7 +322,7 @@ app.get('/api/repos/:owner/:name/orchestrator', async (c) => {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ status: null, online: false });
     // One heartbeat issue per host (a laptop, a cloud VM, ...), shown as one pool.
-    const all = (await brief(`status:${repo}`, () => h.fetchStatusBodies(repo, STATUS_LABEL))).map(decodeStatus).filter((s): s is OrchestratorStatus => !!s);
+    const all = await statuses(h, repo);
     return c.json({ status: mergeStatuses(all), online: all.some((s) => isOnline(s)) });
   } catch (e) {
     return errorResponse(c, e);

@@ -5,6 +5,7 @@
  *
  *   mc:queued                       the maintainer asked for this issue to be worked on (Send to Claude)
  *   mc:queued:<name>                the same, but only for the host started with --queue <name>
+ *   mc:host:<name or tag>           only that host, or hosts with that tag, may start it (hosts.ts)
  *   agent:<name>                    an agent has claimed it (written by the repo's own start script)
  *   agent-state:<state>             what that agent is doing now (AgentState)
  *   review:<kind>:<verdict>         the latest verdict of each fresh reviewer (spec, ui, code)
@@ -118,6 +119,12 @@ export interface AgentsConfig {
   issueScope?: string;
   /** Agent slots per host name (as in its heartbeat), overriding maxParallel and the host's --max-parallel; 0 starts nothing there. Read every check, so no restart is needed. */
   hostMaxParallel?: Record<string, number>;
+  /** What each host is, by the name in its heartbeat: tags for assigning issues (mc:host:<tag>), and its agent slots (wins over hostMaxParallel). */
+  hosts?: Record<string, { tags?: string[]; maxParallel?: number }>;
+  /** Issues with this label start only on that host, or on hosts with that tag, unless the issue has its own mc:host: label (hosts.ts). */
+  assign?: { label: string; host: string }[];
+  /** Minutes an issue waits for its machine while that is offline, before any host may take it. Default: it waits. */
+  assignFallbackMinutes?: number;
   /** Most runs at once on one host, waiting ones included: each keeps a worktree, and the start command has a limit (a typical start script allows 9). */
   maxWorktrees?: number;
   /** Failing PRs fixed at once across all hosts (the repair queue's lanes). Never two on the same files. Default 1. */
@@ -256,10 +263,15 @@ export interface OrchestratorStatus {
   startsOnHold?: boolean;
   /** Whose issues this host works on, when not every issue (agents.issueScope or --issues), e.g. "issues of alice". */
   scope?: string;
+  /** The logins behind `scope`, this host's tags, its own queue (--queue), and that it reads mc:host: labels (hosts.ts). */
+  scopeLogins?: string[];
+  tags?: string[];
+  ownQueue?: string;
+  assigns?: boolean;
   /** Tokens and cost of this host's (or, merged, every host's) finished Claude runs, per day and per issue key. */
   usage?: UsageSummary;
   /** Set by mergeStatuses when several hosts share the pool (a laptop and a cloud VM, say). */
-  hosts?: { host: string; at: string; online: boolean; agents: number; maxParallel: number; issue?: number; restartable?: boolean; scope?: string }[];
+  hosts?: { host: string; at: string; online: boolean; agents: number; maxParallel: number; issue?: number; restartable?: boolean; scope?: string; scopeLogins?: string[]; tags?: string[]; ownQueue?: string; assigns?: boolean }[];
 }
 const MARK = 'mc-status';
 export function encodeStatus(s: OrchestratorStatus, human: string): string {
@@ -283,7 +295,8 @@ export function mergeStatuses(list: OrchestratorStatus[], now = Date.now()): Orc
   if (!list.length) return null;
   if (list.length === 1) return list[0];
   const sorted = [...list].sort((a, b) => b.at.localeCompare(a.at));
-  const hosts = sorted.map((s) => ({ host: s.host, at: s.at, online: isOnline(s, now), agents: s.agents.length, maxParallel: s.maxParallel, issue: s.issue, restartable: s.restartable, ...(s.scope ? { scope: s.scope } : {}) }));
+  const hosts = sorted.map((s) => ({ host: s.host, at: s.at, online: isOnline(s, now), agents: s.agents.length, maxParallel: s.maxParallel, issue: s.issue, restartable: s.restartable, ...(s.scope ? { scope: s.scope } : {}),
+    ...(s.scopeLogins ? { scopeLogins: s.scopeLogins } : {}), ...(s.tags ? { tags: s.tags } : {}), ...(s.ownQueue ? { ownQueue: s.ownQueue } : {}), ...(s.assigns ? { assigns: true } : {}) }));
   const live = sorted.filter((s) => isOnline(s, now));
   const agents = sorted.flatMap((s) => s.agents.map((a) => ({ ...a, host: s.host })));
   const running = new Set(agents.map((a) => a.issue));

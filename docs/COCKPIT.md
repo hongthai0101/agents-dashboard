@@ -13,7 +13,7 @@ the owner's login (`gh api user --jq .login`).
    questions yourself, and which topics are protected besides the ones below? Save the answers there. It is the owner's own file:
    never commit it.
 2. Read the hosts' state from the heartbeat, as in [AGENT.md, step 8](../AGENT.md#8-chat-with-the-orchestrator).
-3. Tell the owner, in a few lines: which hosts are online, what is being built, what is ready to merge, and what waits for them.
+3. Tell the owner, in a few lines: which hosts are online, which issues wait for a machine that isn't, what is being built, what is ready to merge, and what waits for them.
    Include every question you settled since they last looked.
    If the repository's `.github/control-center.json` sets `agents.autoProceed`, say so: agents then answer themselves after that many
    minutes, scope questions included, whether or not you or the owner has seen them. Recommend removing it.
