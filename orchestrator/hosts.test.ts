@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BUDGET, chargeLaunches, lostClaim, nextInterval, overBudget, ownStatusIssue, usageLimit, withEffort, withModel, setArg, authorArgs } from './plan';
-import { issueRunSettings, runSettingLabels } from '../shared/agents';
+import { isQueueLabel, isQueueName, issueRunSettings, queueLabel, runSettingLabels } from '../shared/agents';
 import { isHuman, MC_MARK } from './context';
 import { reviewComment } from './reviewers';
 import { mergeStatuses, type OrchestratorStatus } from '../shared/agents';
@@ -28,6 +28,18 @@ describe('lostClaim: several hosts start the same issue', () => {
   it('treats every other start failure as a real failure', () => {
     expect(lostClaim('Issue #12 is assigned or in progress without an agent claim, so someone may be on it.')).toBe(false);
     expect(lostClaim('Issue #12 is blocked by #4.')).toBe(false);
+  });
+});
+
+describe('a queue for one host (--queue)', () => {
+  it('reads the shared label without a name, and a label of its own with one', () => {
+    expect(queueLabel()).toBe('mc:queued');
+    expect(queueLabel('dana')).toBe('mc:queued:dana');
+    expect(['mc:queued', 'mc:queued:dana', 'mc:paused'].map(isQueueLabel)).toEqual([true, true, false]);
+  });
+  it('refuses a missing name, another option in its place, and names that do not fit a label', () => {
+    expect(['dana', 'dana-mac-2'].every(isQueueName)).toBe(true);
+    expect([undefined, '', '--host', 'Dana', 'a b', 'x'.repeat(31)].some(isQueueName)).toBe(false);
   });
 });
 

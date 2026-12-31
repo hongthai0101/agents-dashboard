@@ -60,7 +60,7 @@ describe('GitLab mapping', () => {
       { id: 7, body: 'agent-log: started', created_at: '2026-12-01T00:02:00Z', author: { bot: true } },
     ], 'https://gitlab.com/g/p/-/issues/3');
     expect(cs).toEqual([
-      { id: 6, body: 'Use Postgres.', created_at: '2026-12-01T00:01:00Z', html_url: 'https://gitlab.com/g/p/-/issues/3#note_6', user: { type: 'User' } },
+      { id: 6, body: 'Use Postgres.', created_at: '2026-12-01T00:01:00Z', html_url: 'https://gitlab.com/g/p/-/issues/3#note_6', user: { type: 'User', login: 'sam' } },
       // A token's bot user posts the dashboard's replies: still the maintainer's, so not marked as a bot.
       { id: 7, body: 'agent-log: started', created_at: '2026-12-01T00:02:00Z', html_url: 'https://gitlab.com/g/p/-/issues/3#note_7', user: { type: 'User' } },
     ]);

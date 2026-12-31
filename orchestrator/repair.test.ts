@@ -169,6 +169,9 @@ describe('dispatchCandidates: what auto-dispatch may queue', () => {
       i(6, ['type:design']), i(7, ['agent-state:needs-you']), i(8, ['module:payments']), i(9, [], { isPr: true }), i(10, ['module:funnels']),
     ], { exclude: ['module:payments'] })).toEqual([10]);
   });
+  it("leaves out issues in one host's own queue", () => {
+    expect(dispatchCandidates([i(1, ['mc:queued:dana']), i(2, [])], {})).toEqual([2]);
+  });
   it('ranks next:N first, then the milestone, then priority, then the oldest', () => {
     expect(dispatchCandidates([
       i(20, ['priority:P1']), i(21, ['priority:P0']), i(22, ['priority:P0'], { milestone: 5 }), i(23, ['priority:P2', 'next:1']), i(19, ['priority:P1']),

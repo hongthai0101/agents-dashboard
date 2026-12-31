@@ -12,6 +12,8 @@ export interface ForgeIssue {
   labels: { name: string }[]; assignees: { login: string }[]; milestone: { title: string; number?: number } | null;
   /** Open sub-issues (GitHub sub-issues); 0 where the host has none. */
   openSubIssues: number;
+  /** Who opened it. */
+  user?: { login: string } | null;
   /** GitHub numbers issues and PRs together, so an "issue" may be a PR. */
   isPr?: boolean;
 }
@@ -34,13 +36,15 @@ export interface OpenPull {
 }
 export interface ForgePullDetail extends ForgePull { base: string; headRef: string; labels: string[] }
 
-export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; details_url?: string }
-export interface ForgeComment { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string } }
+export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; details_url?: string; app?: { slug?: string } | null }
+export interface ForgeComment { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string } }
 
 export interface Forge {
   kind: ForgeKind;
   /** Fails when the CLI isn't signed in. */
   auth(): Promise<void>;
+  /** The login the CLI is signed in as. */
+  me(): Promise<string>;
   /** Create (or update) these labels: [name, hex colour without #, description]. */
   ensureLabels(want: [string, string, string][]): Promise<void>;
 

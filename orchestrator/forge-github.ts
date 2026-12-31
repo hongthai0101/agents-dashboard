@@ -3,19 +3,20 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { checkRunsFallback } from './forge-util';
 import type { CommitStatus } from './outside';
-import { restPr, type QueueJob, type RestPull } from './plan';
+import { ownChecks, restPr, type QueueJob, type RestPull } from './plan';
 import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail, type OpenPull } from './forge';
 
 const run$ = promisify(execFile);
 
-interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
-type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string } };
+interface GhIssue { number: number; title: string; state: 'open' | 'closed'; body?: string | null; labels: ({ name: string } | string)[]; user?: { login: string } | null; assignees?: { login: string }[]; milestone?: { title: string; number?: number } | null; pull_request?: unknown; sub_issues_summary?: { total: number; completed: number } }
+type RawComment = { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string } };
 type Pull = RestPull & { node_id: string; title: string; base: { ref: string }; head: { ref: string; sha: string; repo?: { full_name: string } | null }; labels: { name: string }[] };
 
 const toIssue = (i: GhIssue): ForgeIssue => ({
   number: i.number, title: i.title, state: i.state, body: i.body ?? '',
   labels: i.labels.map((l) => (typeof l === 'string' ? { name: l } : { name: l.name })), assignees: i.assignees ?? [], milestone: i.milestone ?? null,
   openSubIssues: i.sub_issues_summary ? i.sub_issues_summary.total - i.sub_issues_summary.completed : 0,
+  ...(i.user?.login ? { user: { login: i.user.login } } : {}),
   ...(i.pull_request ? { isPr: true } : {}),
 });
 const toComment = (c: RawComment): ForgeComment => ({ id: c.id, body: c.body ?? '', created_at: c.created_at, html_url: c.html_url, user: c.user });
@@ -46,6 +47,7 @@ export function githubForge(repo: string, checkout: string): Forge {
   return {
     kind: 'github',
     auth: async () => { await gh(['auth', 'status']); },
+    me: () => gh(['api', 'user', '--jq', '.login']),
     async ensureLabels(want) {
       for (const [name, color, description] of want) await gh(['label', 'create', name, '--repo', repo, '--color', color, '--description', description, '--force']).catch(() => undefined);
     },
@@ -91,7 +93,7 @@ export function githubForge(repo: string, checkout: string): Forge {
      * (that left every PR "waiting for CI" for hours on 2026-11-29).
      */
     checkRuns: (sha) => checkRunsFallback(
-      async () => (await api<{ check_runs: CheckRun[] }>(`commits/${sha}/check-runs?per_page=100`)).check_runs,
+      async () => ownChecks((await api<{ check_runs: CheckRun[] }>(`commits/${sha}/check-runs?per_page=100`)).check_runs),
       async () => {
         const runs = await api<{ workflow_runs: { id: number }[] }>(`actions/runs?head_sha=${sha}&per_page=50`);
         const jobs: CheckRun[] = [];

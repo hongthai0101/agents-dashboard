@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
-import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
+import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, mergeLabelCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
+import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, ownChecks, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
 
 const now = Date.parse('2026-11-29T04:00:00Z');
 const fix = (o: Partial<MainFix> = {}): MainFix => ({ issue: 170, sha: 'm1', checks: ['web'], branch: 'mc/fix-main-m1', dir: '/w', pid: null, log: '', sessionId: 's', pr: 171, rounds: 0, since: '', ...o });
@@ -272,6 +272,16 @@ describe("a PR's checks read over REST (GraphQL ran out on the EC2 host: every P
   it('turns green checks on a behind PR into CI that is ok', () => {
     expect(prCi(checkBuckets([cr(1, 'ci-ok', 'completed', 'success'), cr(2, 'codeql', 'completed', 'skipped')]))).toEqual({ ok: true, failing: [] });
   });
+  it('reads a PR waiting in the merge queue as finished CI, not as still running', () => {
+    const own = { ...cr(1, 'ci-ok', 'completed', 'success'), app: { slug: 'github-actions' } };
+    const queue = (status: string, conclusion: string | null) => ({ ...cr(2, 'Mergify Merge Queue', status, conclusion), app: { slug: 'mergify' } });
+    const ci = (runs: Parameters<typeof checkBuckets>[0]) => prCi(checkBuckets(ownChecks(runs)));
+    expect(ci([own, queue('in_progress', null)])).toEqual({ ok: true, failing: [] });
+    // The PR's own unfinished checks still hold it, and a queue check that finished counts as before.
+    expect(ci([{ ...own, status: 'in_progress', conclusion: null }, queue('in_progress', null)])).toBeNull();
+    expect(ci([own, queue('completed', 'failure')])).toEqual({ ok: false, failing: ['Mergify Merge Queue'] });
+    expect(ci([queue('in_progress', null)])).toBeNull();
+  });
   it('maps a REST pull request onto the fields the planner reads', () => {
     expect(restPr({ number: 7, state: 'open', merged_at: null, draft: false, head: { sha: 'h' }, mergeable: true, mergeable_state: 'behind' }))
       .toMatchObject({ number: 7, state: 'OPEN', headRefOid: 'h', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', isDraft: false });
@@ -313,4 +323,32 @@ describe('losesMainFixLock (two hosts opening a main-fix lock at once)', () => {
     expect(losesMainFixLock(239, [238, 239])).toBe(true);
     expect(losesMainFixLock(239, [238])).toBe(true);
   });
+});
+
+describe('mergeLabelCheck (--merge-label)', () => {
+  const pass = { verdict: 'pass', sha: 'h1' };
+  const l = (o: Partial<Parameters<typeof mergeLabelCheck>[0]> = {}) => mergeLabelCheck({
+    state: 'ready', reviewedSha: 'h1', headSha: 'h1', headBranch: 'claude/x', ci: { ok: true, failing: [] }, behind: false, conflict: false,
+    labels: [], files: ['apps/web/src/a.tsx'], peNotes: 0, main: { failing: [], pending: false }, reviews: { spec: pass, ui: pass, code: pass }, ...o,
+  });
+  it('labels a ready PR, payment code included', () => {
+    expect(l().merge).toBe(true);
+    expect(l({ files: ['apps/api/src/shop_api/modules/payments/router.py'] }).merge).toBe(true);
+  });
+  it.each([
+    ['a missing review', { reviews: { spec: pass, code: pass } }],
+    ['a failed review', { reviews: { spec: pass, ui: { ...pass, verdict: 'fail' }, code: pass } }],
+    ['a pass on an older commit', { reviews: { spec: { ...pass, sha: 'h0' }, ui: pass, code: pass } }],
+    ['a pass given without a run', { reviews: { spec: pass, ui: { ...pass, kept: 'this PR changes no screen files' }, code: pass } }],
+    ['a new commit since the reviews', { headSha: 'h2' }],
+    ['red CI', { ci: { ok: false, failing: ['web'] } }],
+    ['CI still running', { ci: null }],
+    ['a conflict', { conflict: true }],
+    ['a hold', { labels: ['mc:hold'] }],
+    ['a PR the queue took out', { labels: ['dequeued'] }],
+    ['an unhandled comment', { peNotes: 1 }],
+    ['an open question', { openQuestion: true }],
+    ['a migration', { files: ['apps/api/alembic/versions/2026_x.py'] }],
+    ['a red base branch', { main: { failing: ['ci-ok'], pending: false } }],
+  ])('leaves a PR with %s', (_, o) => { expect(l(o as Parameters<typeof l>[0]).merge).toBe(false); });
 });

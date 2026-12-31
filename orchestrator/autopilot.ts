@@ -183,6 +183,28 @@ export function flakyIssueBody(check: string, flakes: Flake[], repo: string): st
 /* ---------- 3. auto-merge ---------- */
 
 export const HOLD_LABEL = 'mc:hold';
+/** The label an outside merge queue (Mergify) reads: it tests the PR on top of the base branch and merges it. */
+export const MERGE_LABEL = 'mc:merge';
+/** What Mergify puts on a PR it took out of its queue. */
+const DEQUEUED_LABEL = 'dequeued';
+/** A second migration in the queue gives two heads, so which one goes first stays a person's choice. */
+const MIGRATIONS = ['**/migrations/**', '**/alembic/**'];
+
+export type LabelObservation = Omit<MergeObservation, 'enabled' | 'protect' | 'queue'> & {
+  /** Each reviewer's verdict, the commit it was given on, and why it was kept without a run, if it was. */
+  reviews: Partial<Record<'spec' | 'ui' | 'code', { verdict: string; sha?: string; kept?: string }>>;
+};
+/**
+ * --merge-label: whether this host puts `mc:merge` on a ready PR, and why not. The same safeguards as merging, except that
+ * the queue does the merging, so only migrations are left to a person. All three reviewers must have run and passed on the
+ * PR's latest commit: a pass kept from an older commit, or given without a run, doesn't count.
+ */
+export function mergeLabelCheck(o: LabelObservation): { merge: boolean; why: string } {
+  const missing = (['spec', 'ui', 'code'] as const).filter((k) => { const r = o.reviews[k]; return r?.verdict !== 'pass' || r.sha !== o.headSha || !!r.kept; });
+  if (missing.length) return { merge: false, why: `no ${missing.join(' or ')} review ran and passed on its latest commit` };
+  if (o.labels.includes(DEQUEUED_LABEL)) return { merge: false, why: 'the merge queue took it out once already' };
+  return mergeCheck({ ...o, enabled: true, protect: MIGRATIONS, queue: true });
+}
 
 /**
  * Paths the orchestrator never merges on its own (the maintainer's rule: "app code only"): infrastructure, CI and deploy
