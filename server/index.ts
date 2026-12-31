@@ -6,7 +6,7 @@ import { compress } from 'hono/compress';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildGraph, detectConfig, issueText, validateConfig } from '../shared/adapter';
-import { QUEUED_LABEL, STATUS_LABEL, agentThread, runSettingLabels, decodeStatus, dispatchCheck, isOnline, mergeStatuses, type OrchestratorStatus } from '../shared/agents';
+import { QUEUED_LABEL, STATUS_LABEL, agentThread, insiderComments, runSettingLabels, decodeStatus, dispatchCheck, isOnline, mergeStatuses, type OrchestratorStatus } from '../shared/agents';
 import type { RepoPayload, RepoSummary } from '../shared/types';
 import { registerDemo } from './demo';
 import { parseConfigs, privateConfig, readTemplate } from './configs';
@@ -271,7 +271,7 @@ app.get('/api/repos/:owner/:name/issues/:number/agent', async (c) => {
   try {
     const h = host(repo);
     if (!(await h.ready())) return c.json({ error: h.missing }, 401);
-    const t = agentThread(await brief(`thread:${repo}#${number}`, () => h.fetchComments(repo, number)));
+    const t = agentThread(insiderComments(await brief(`thread:${repo}#${number}`, () => h.fetchComments(repo, number)), cache.get(repo)?.payload.config.agents?.trustedCommenters));
     return c.json({ question: t.question, entries: t.entries.slice(-15) });
   } catch (e) {
     return errorResponse(c, e);

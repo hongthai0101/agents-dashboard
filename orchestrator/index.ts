@@ -32,6 +32,7 @@ import { forgeFromRemote, parseRepoRef, prRef, setForge, forge as words, type Fo
 import type { Forge, ForgePull, OpenPull } from './forge';
 import { githubForge } from './forge-github';
 import { gitlabForge } from './forge-gitlab';
+import { trustedForge } from './trust';
 import {
   AGENT_STATES, Owner, agentThread, PAUSED_LABEL, isQueueName, queueLabel, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
@@ -122,6 +123,8 @@ if (argv.includes('--issues') && (!ISSUES_FLAG?.trim() || ISSUES_FLAG.startsWith
 }
 /** The login this host's gh or glab is signed in as, read once at start (for the scope "mine"). */
 let ME: string | null = null;
+/** Logins whose comments count without write access (agents.trustedCommenters), from the last config read. */
+let TRUSTED: string[] = [];
 if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
   console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--queue name] [--all-reviews [--merge-label]] [--issues all|mine|login,…] [--max-parallel n] [--pin file] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
 }
@@ -138,7 +141,11 @@ let GRAPH_TRIAL = false;
 /** The environment variable that turns the repo's code graph off for a run (agents.graphTrialEnv). */
 let GRAPH_ENV = 'MC_CODE_GRAPH';
 mkdirSync(LOGS, { recursive: true });
-const forge: Forge = KIND === 'gitlab' ? gitlabForge(REPO, CHECKOUT, HOME) : githubForge(REPO, CHECKOUT);
+/** The code host. Its comment lists hold only comments by people who may write to the repository (trust.ts). */
+const forge = trustedForge<Forge>(KIND === 'gitlab' ? gitlabForge(REPO, CHECKOUT, HOME) : githubForge(REPO, CHECKOUT), {
+  extra: () => TRUSTED, me: () => ME,
+  ignored: (c, n) => console.log(`#${n}: ignored a comment by ${c.user?.login ?? 'a deleted account'}, who can't write to this repository (agents.trustedCommenters can allow it).`),
+});
 
 /**
  * This host's Claude accounts (tokens.ts): MC_CLAUDE_TOKENS, else the AWS secret MC_CLAUDE_TOKENS_SECRET_ID names
@@ -218,6 +225,7 @@ function defaultStart(): string {
 function loadConfig(): Required<Pick<AgentsConfig, 'maxParallel' | 'start' | 'claudeArgs' | 'maxFixRounds' | 'stallMinutes' | 'decisionsFile' | 'effort'>> & AgentsConfig {
   const a = readAgentsConfig() ?? { dispatch: true };
   setOwnerName(a.ownerName);
+  TRUSTED = a.trustedCommenters ?? [];
   GRAPH_TRIAL = a.graphTrial === true;
   GRAPH_ENV = a.graphTrialEnv || 'MC_CODE_GRAPH';
   const c = { maxParallel: 3, start: defaultStart(), claudeArgs: ['--permission-mode', 'acceptEdits'], maxFixRounds: 2, stallMinutes: 30, decisionsFile: 'docs/product/decisions.md', effort: 'high', ...a };
@@ -738,6 +746,9 @@ async function autoDispatch(s: State, cfg: ReturnType<typeof loadConfig>, want: 
     if (queued >= want) break;
     const blockers = await forge.blockedBy(n).catch(() => null);
     if (!blockers || blockers.some((b) => b.state === 'open')) continue;
+    // Anyone can open an issue on a public repository. A stranger's is built only when someone with access picked it.
+    const i = open.find((x) => x.number === n)!;
+    if (nextRank(i.labels.map((l) => l.name)) === Infinity && !(await forge.trusted(i.user?.login, i.association).catch(() => false))) continue;
     await labels(n, [QUEUE_LABEL], []);
     await comment(n, `agent-request: auto-dispatch (queued ${new Date().toISOString()}). ${HOST} had an idle agent slot and nothing ready in its queue, so the orchestrator queued the best ready issue (agents.autoDispatch). Remove \`${QUEUE_LABEL}\` or add \`${PAUSED_LABEL}\` to keep it for later.`).catch(() => undefined);
     note(s, n, 'auto-dispatched: an agent slot was idle, so this ready issue was queued');

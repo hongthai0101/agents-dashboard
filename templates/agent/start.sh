@@ -37,11 +37,11 @@ if [ "$in_use" -ge "$max" ] && [ ! -d "$dir" ]; then
 fi
 
 # One claim per issue, across machines: the oldest "agent-claim:" comment wins. A claim this machine made on an
-# earlier try (one that stopped before the agent started) still counts as ours.
-first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
+# earlier try (one that stopped before the agent started) still counts as ours. A stranger's comment is no claim.
+first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
 if [ -z "$first" ]; then
   gh issue comment "$n" --body "agent-claim: ${prefix} $(date -u +%Y-%m-%dT%H:%M:%SZ) $$" >/dev/null
-  first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
+  first="$(gh api "repos/{owner}/{repo}/issues/${n}/comments" --paginate --jq '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | select(.body | startswith("agent-claim:")) | .body' | head -n1)"
 fi
 owner="$(printf '%s' "${first#agent-claim: }" | cut -d' ' -f1)"
 if [ "$owner" != "$prefix" ]; then

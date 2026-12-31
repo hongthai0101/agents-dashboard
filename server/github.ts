@@ -256,7 +256,7 @@ export async function addLabels(token: string, repo: string, n: number, labels: 
   await rest(token, 'POST', `/repos/${repo}/issues/${n}/labels`, { labels });
 }
 /** An issue's comments, oldest first (the latest 100). */
-export async function fetchComments(token: string, repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string } }[]> {
+export async function fetchComments(token: string, repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string; login?: string }; author_association?: string }[]> {
   const head = await rest<{ comments: number }>(token, 'GET', `/repos/${repo}/issues/${n}`);
   const page = Math.max(1, Math.ceil(head.comments / 100));
   return rest(token, 'GET', `/repos/${repo}/issues/${n}/comments?per_page=100&page=${page}`);

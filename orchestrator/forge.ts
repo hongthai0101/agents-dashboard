@@ -14,6 +14,8 @@ export interface ForgeIssue {
   openSubIssues: number;
   /** Who opened it. */
   user?: { login: string } | null;
+  /** GitHub's author_association for them. */
+  association?: string;
   /** GitHub numbers issues and PRs together, so an "issue" may be a PR. */
   isPr?: boolean;
 }
@@ -37,7 +39,11 @@ export interface OpenPull {
 export interface ForgePullDetail extends ForgePull { base: string; headRef: string; labels: string[] }
 
 export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; details_url?: string; app?: { slug?: string } | null }
-export interface ForgeComment { id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string } }
+export interface ForgeComment {
+  id: number; body: string; created_at: string; html_url?: string; user?: { type?: string; login?: string };
+  /** GitHub's author_association: how the commenter relates to the repository. */
+  association?: string;
+}
 
 export interface Forge {
   kind: ForgeKind;
@@ -45,6 +51,8 @@ export interface Forge {
   auth(): Promise<void>;
   /** The login the CLI is signed in as. */
   me(): Promise<string>;
+  /** Whether this login may write to the repository; null when the host won't say. Throws on a failure that may pass. */
+  canWrite(login: string): Promise<boolean | null>;
   /** Create (or update) these labels: [name, hex colour without #, description]. */
   ensureLabels(want: [string, string, string][]): Promise<void>;
 
