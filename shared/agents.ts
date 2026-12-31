@@ -16,6 +16,7 @@
  */
 import type { RawIssue } from './types';
 import { mergeUsage, type UsageSummary } from './usage';
+import { parseQuestion, type QuestionKind } from './question';
 
 /** How agents and comments refer to the person who owns the backlog when no ownerName is configured. */
 export const DEFAULT_OWNER_NAME = 'the maintainer';
@@ -104,6 +105,8 @@ export interface AgentsConfig {
   ownerName?: string;
   /** Logins whose comments count although they can't write to the repository (a product manager with read access, say). */
   trustedCommenters?: string[];
+  /** Tell issue owners in Slack what waits for them, and take their answers there (docs/SLACK.md). Off when unset. */
+  slack?: SlackConfig;
   /** Show Send to Claude in Mission Control. */
   dispatch: boolean;
   /** Agents each orchestrator host runs at once (a host can override it with --max-parallel). */
@@ -177,6 +180,23 @@ export interface AgentsConfig {
   autoDispatch?: { enabled?: boolean; excludeLabels?: string[]; milestones?: string[] };
   /** Merge PRs that meet every safeguard without the maintainer, except those touching protected paths. Off by default. */
   autoMerge?: { enabled?: boolean; protect?: string[]; allow?: string[]; /** Add ready PRs to GitHub's merge queue instead of merging them. */ queue?: boolean };
+}
+/** agents.slack: who gets a direct message, and when. The tokens are in each host's environment, never here. */
+export interface SlackConfig {
+  /** Login on the code host → Slack member ID. */
+  users: Record<string, string>;
+  /** Login → logins who are told too and may answer for them. */
+  deputies?: Record<string, string[]>;
+  /** The login that hears about issues whose owner has no entry in `users`. Default: nobody. */
+  fallback?: string;
+  /** Minutes a routine question leaves the Cockpit before it goes to Slack (default 15). */
+  routineAfterMinutes?: number;
+  /** Hours until the first reminder, and between later ones (default [4, 24]; 0 turns one off). */
+  remindHours?: number[];
+  /** "off": don't tell the owner what the Cockpit or an agent settled for them. Default "message". */
+  settled?: 'message' | 'off';
+  /** "link": send only the issue's title and link, never the question. Default "full". */
+  detail?: 'full' | 'link';
 }
 export interface ReviewerConfig {
   /** Files the reviewer reads as the source of truth (globs allowed). */
@@ -280,8 +300,14 @@ export function mergeStatuses(list: OrchestratorStatus[], now = Date.now()): Orc
 
 /* ---------- the agent's side of the issue conversation ---------- */
 
-export interface ThreadComment { body: string; created_at: string; html_url?: string; user?: { type?: string } }
-export interface ThreadEntry { kind: 'log' | 'question' | 'reply' | 'orchestrator' | 'owner'; body: string; at: string; url?: string }
+export interface ThreadComment { id?: number; body: string; created_at: string; html_url?: string; user?: { type?: string } }
+export interface ThreadEntry {
+  kind: 'log' | 'question' | 'reply' | 'orchestrator' | 'owner'; body: string; at: string; url?: string;
+  /** The comment's id. */
+  id?: number;
+  /** For a question: what kind it is (question.ts). */
+  question?: { kind: QuestionKind | null; options: string[]; recommended: number | null };
+}
 const MC = '<!-- mc -->';
 const OTHER_AGENT = /^agent-(claim|release|request):/;
 
@@ -302,8 +328,12 @@ export function agentThread(cs: ThreadComment[]): { question: ThreadEntry | null
   for (const c of [...cs].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const marked = c.body.includes(MC);
     const body = c.body.replace(MC, '').trim();
-    const e = (kind: ThreadEntry['kind'], text: string): ThreadEntry => ({ kind, body: text.trim().slice(0, 4_000), at: c.created_at, url: c.html_url });
-    if (body.startsWith('agent-question:')) { question = e('question', body.slice(15)); entries.push(question); }
+    const e = (kind: ThreadEntry['kind'], text: string): ThreadEntry => ({ kind, body: text.trim().slice(0, 4_000), at: c.created_at, url: c.html_url, ...(c.id !== undefined ? { id: c.id } : {}) });
+    if (body.startsWith('agent-question:')) {
+      const { text, ...q } = parseQuestion(body.slice(15));
+      question = { ...e('question', text), question: q };
+      entries.push(question);
+    }
     else if (body.startsWith('agent-log:')) entries.push(e('log', body.slice(10)));
     else if (body.startsWith('agent-reply:')) entries.push(e('reply', body.slice(12)));
     else if (body.startsWith('agent-proceed:')) { entries.push(e('orchestrator', body.slice(14))); question = null; } // the standing rule answered it

@@ -3,6 +3,7 @@
  * index.ts gathers observations, calls these, and carries out what they return.
  */
 import type { AgentState, ReviewKind, Verdict } from '../shared/agents';
+import { ownerOnly, parseQuestion, type QuestionKind } from '../shared/question';
 import { REVIEW_KINDS, Owners, isQueueLabel, agentThread, owner, type ThreadComment } from '../shared/agents';
 import { globToRegExp, shouldRerun } from './autopilot';
 import { forge, prRef } from '../shared/forge';
@@ -49,6 +50,8 @@ export interface Run {
   halted?: string;
   /** Its PR was fixed outside the repair queue because the issue is a next:N priority (noted once). */
   fastLaned?: boolean;
+  /** Why its ready PR isn't merged automatically is something only a person can clear. */
+  mergePerson?: boolean;
   /** This run holds the repair queue's lock (the mc:repairing label). */
   repairing?: boolean;
   /** When this run took its repair lane (ms since the epoch). */
@@ -724,10 +727,13 @@ export const AUTO_PROCEED_PROTECT_LABELS = ['type:design', 'module:payments', 'm
  * Whether an unanswered agent-question may be settled by the agent's own recommendation: it has waited `minutes`,
  * and neither the question, the issue title nor its labels touch a protected topic.
  */
-export function autoProceed(o: { question: { body: string; at: string } | null; title: string; labels: string[]; now: number; minutes: number; protect?: string[]; protectLabels?: string[] }): { go: boolean; why: string } {
+export function autoProceed(o: { question: { body: string; at: string; question?: { kind: QuestionKind | null } } | null; title: string; labels: string[]; now: number; minutes: number; protect?: string[]; protectLabels?: string[] }): { go: boolean; why: string } {
   if (!o.question) return { go: false, why: 'no open question' };
   const waited = (o.now - Date.parse(o.question.at)) / 60_000;
   if (!(waited >= o.minutes)) return { go: false, why: `asked ${Math.floor(waited)} min ago` };
+  // No setting releases these: what gets built is the owner's to change, and no recommendation gives an agent access.
+  const kind = o.question.question ? o.question.question.kind : parseQuestion(o.question.body).kind;
+  if (ownerOnly(kind)) return { go: false, why: kind === 'scope' ? "changes the issue's scope" : 'needs access' };
   const label = o.labels.find((l) => (o.protectLabels ?? AUTO_PROCEED_PROTECT_LABELS).includes(l));
   if (label) return { go: false, why: `labelled ${label}` };
   const text = `${o.title}\n${o.question.body}`.toLowerCase();

@@ -44,7 +44,8 @@ import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
 import { CLAIM_REFRESH_MS, REREVIEW_LABEL, REVIEWS_CONTEXT, REVIEW_SLOTS, RELEASED, SIGNED_OUT_MS, headsSeen, namedIssue, outsideCandidates, outsideRoom, readStatuses, reviewEnv, reviewState, signedOut, statusText, type Heads, type OutsideReview, type ReviewState } from './outside';
 import { MC_MARK, answeredNote, appendDecisions, commentAuthor, commentedNote, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
-import { describeScope, inScope, resolveScope, type IssueScope } from './scope';
+import { describeScope, inScope, issueOwners, resolveScope, type IssueScope } from './scope';
+import { answers, listen, notify, slackApi, slackOn, takeTokens, type Notice, type Waiting } from './slack';
 import { MERGE_LABEL, mergeLabelCheck, autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
 
 const run$ = promisify(execFile);
@@ -123,6 +124,10 @@ if (argv.includes('--issues') && (!ISSUES_FLAG?.trim() || ISSUES_FLAG.startsWith
 }
 /** The login this host's gh or glab is signed in as, read once at start (for the scope "mine"). */
 let ME: string | null = null;
+/** Slack's tokens, taken out of the environment before any agent starts. */
+const SLACK = takeTokens();
+/** agents.slack from the last check, for answers that arrive in between. */
+let slackCfg: AgentsConfig['slack'];
 /** Logins whose comments count without write access (agents.trustedCommenters), from the last config read. */
 let TRUSTED: string[] = [];
 if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
@@ -274,6 +279,8 @@ interface State {
   restartedFor?: string;
   /** The maintainer put starts on hold ("hold" on the heartbeat issue): queued issues wait until "resume". */
   holdStarts?: boolean;
+  /** What waits for a person and was, or will be, told in Slack (slack.ts). */
+  slack?: Notice[];
   /** The default branch's head whose failed required checks were re-run once before it counted as red. */
   mainRerunSha?: string;
   /** Open PRs no run here wrote, that this host reviews or has reviewed (outside.ts), and when it first saw each open PR's head. */
@@ -470,9 +477,12 @@ async function pack(s: State, cfg: ReturnType<typeof loadConfig>, issue: number,
   }, key);
 }
 
+/** Each run's comments as this check read them, so Slack needs no reads of its own. */
+const threads = new Map<number, Comment[]>();
 /** The maintainer's new comments on a run's issue and PR: queue them for the decision log and for the author. */
 async function readOwnerComments(s: State, r: Run) {
   const cs = await comments(r.issue, r.pr);
+  threads.set(r.issue, cs);
   const k = `run:${r.issue}`;
   const fresh = cs.filter((c) => c.id > (s.seen[k] ?? 0) && isHuman(c));
   if (cs.length) s.seen[k] = Math.max(s.seen[k] ?? 0, ...cs.map((c) => c.id));
@@ -520,7 +530,69 @@ async function proceedUnanswered(s: State, r: Run, cfg: ReturnType<typeof loadCo
   await comment(r.issue, `agent-proceed: ${Owner()} hasn't answered this question for ${ap.minutes} minutes and it touches no protected topic, so the agent goes ahead with its own recommendation (standing rule: agents.autoProceed). ${Owner()} can override it by replying here.`);
   (r.peNotes ??= []).push(`No answer to your agent-question after ${ap.minutes} minutes. Standing rule: go ahead with the option you recommended, and say in an "agent-log:" comment which one you took. If you made no recommendation, pick the safest reversible option.`);
   (r.peFrom ??= []).push('auto-proceed');
+  threads.get(r.issue)?.push({ id: 0, body: 'agent-proceed:', created_at: new Date().toISOString(), where: 'issue' }); // so Slack can say what settled it
   note(s, r.issue, `auto-proceed: ${v.why}`);
+}
+
+/* ---------- Slack (optional, slack.ts) ---------- */
+/** An issue's web address (GitLab's host is read from the checkout's remote). */
+const issueUrl = (() => {
+  let gl = 'gitlab.com';
+  if (KIND === 'gitlab') try { gl = forgeFromRemote(execFileSync('git', ['-C', CHECKOUT, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }))?.host ?? gl; } catch { /* no remote */ }
+  return (n: number) => (KIND === 'gitlab' ? `https://${gl}/${REPO}/-/issues/${n}` : `https://github.com/${REPO}/issues/${n}`);
+})();
+/** What waits for a person on this run right now. */
+function waitingOn(r: Run, cs: Comment[], cfg: ReturnType<typeof loadConfig>, url: string): Waiting | null {
+  if (r.peNotes?.length || alive(r.pid)) return null; // answered, or the agent is on it
+  if (r.state === 'needs-you') {
+    const q = agentThread(cs).question;
+    if (q?.id !== undefined) return { key: `q:${q.id}`, kind: 'question', title: r.title, url: cs.find((c) => c.id === q.id)?.url ?? url, text: q.body, question: { kind: null, options: [], recommended: null, ...q.question, text: q.body }, q: q.id, askedAt: Date.parse(q.at) };
+    return { key: `stop:${r.since}`, kind: 'stop', title: r.title, url, text: r.note ?? 'The agent stopped.' };
+  }
+  const byHand = !ADD_MERGE_LABEL && !cfg.autoMerge?.enabled;
+  if (r.state === 'ready' && r.pr && (byHand || r.mergePerson)) return { key: `ready:${r.pr}`, kind: 'ready', title: r.title, url, text: byHand ? '' : `Not merged automatically: ${r.mergeWhy ?? 'it needs a person'}.` };
+  return null;
+}
+async function tellInSlack(s: State, cfg: ReturnType<typeof loadConfig>) {
+  if (!SLACK.bot || !slackOn(cfg)) return;
+  slackCfg = cfg.slack;
+  const all = s.slack ?? [];
+  const keep: Notice[] = [];
+  for (const issue of new Set([...s.runs.map((r) => r.issue), ...all.map((n) => n.issue)])) {
+    const mine = all.filter((n) => n.issue === issue);
+    const r = s.runs.find((x) => x.issue === issue);
+    const cs = threads.get(issue) ?? [];
+    // Not read in this check (a pause, a failed read): leave everything as it is rather than guess that it was answered.
+    if (r && !cs.length) { keep.push(...mine); continue; }
+    const w = r ? waitingOn(r, cs, cfg, issueUrl(issue)) : null;
+    if (!w && !mine.length) continue;
+    // Something new needs its issue's owner; what is already sent only needs a look at the clock.
+    const known = w && mine.some((n) => n.key === w.key && n.sent.length) && mine.length === 1;
+    const i = known && r ? null : await forge.issue(issue).catch(() => null);
+    if (!known && !i) { keep.push(...mine); continue; }
+    const got = await notify({
+      cfg: cfg.slack!, api: slackApi(SLACK.bot), repo: REPO!, issue, title: r?.title ?? i?.title ?? '', url: w?.url ?? issueUrl(issue), owners: i ? issueOwners(i) : mine[0].owners ?? [],
+      notices: mine, waiting: w, now: Date.now(), log: (msg) => note(s, issue, msg),
+      after: (key) => { const at = cs.findIndex((c) => `q:${c.id}` === key); return at < 0 ? [] : cs.slice(at + 1); },
+    });
+    keep.push(...got.map((n) => ({ ...n, owners: i ? issueOwners(i) : n.owners })));
+  }
+  s.slack = keep;
+}
+/** Answers from Slack, handled as they come. They only post a comment: the next check reads it like any other. */
+function listenToSlack() {
+  if (!SLACK.app || !SLACK.bot) return;
+  const api = slackApi(SLACK.bot);
+  const say = (issue: number | null, msg: string) => console.log(`[slack] ${issue ? `#${issue}: ` : ''}${msg}`);
+  listen({
+    appToken: SLACK.app, log: (m) => say(null, m),
+    handle: answers({
+      repo: REPO!, api, cfg: () => slackCfg, log: say,
+      issue: async (n) => { const i = await forge.issue(n); return { title: i.title, url: issueUrl(n), owners: issueOwners(i), open: i.state === 'open' }; },
+      openQuestion: async (n) => agentThread(await comments(n, load().runs.find((r) => r.issue === n)?.pr ?? null)).question?.id ?? null,
+      comment: async (n, body) => { await forge.comment(n, body); wait = INTERVAL; },
+    }),
+  });
 }
 
 /** Turn the maintainer's comments into decisions.md rows on one rolling PR that they approve. */
@@ -619,6 +691,7 @@ async function recordDecisions(s: State, cfg: ReturnType<typeof loadConfig>, ds:
 /* ---------- one check ---------- */
 async function tick(s: State) {
   const cfg = loadConfig();
+  threads.clear();
   const lim = { maxFixRounds: cfg.maxFixRounds, stallMinutes: cfg.stallMinutes, hungMinutes: cfg.hungMinutes ?? 60 };
 
   // 1. The queue, and each item's dependencies.
@@ -708,6 +781,8 @@ async function tick(s: State) {
   for (const r of paused ? [] : [...s.runs]) {
     try { await watch(s, r, cfg, lim); } catch (e) { note(s, r.issue, `check failed: ${(e as Error).message.split('\n')[0]}`); }
   }
+
+  try { await tellInSlack(s, cfg); } catch (e) { note(s, null, `Slack check failed: ${(e as Error).message.split('\n')[0]}`); }
 
   // Every other open PR that is only behind the base branch gets it merged in, so the maintainer never has to press "Update branch".
   if (!OWN_QUEUE && !paused) try { await syncBehind(s); } catch (e) { note(s, null, `branch sync check failed: ${(e as Error).message.split('\n')[0]}`); }
@@ -1524,6 +1599,7 @@ async function addMergeLabel(s: State, r: Run, o: Observation) {
     openQuestion: !!openQuestion(await comments(r.issue, pr.number)),
     main: { failing: mainState.failing, pending: mainState.pending },
   });
+  r.mergePerson = verdict.person;
   if (!verdict.merge) {
     if (r.mergeWhy !== verdict.why) { r.mergeWhy = verdict.why; note(s, r.issue, `not adding ${MERGE_LABEL} to ${prRef(pr.number)}: ${verdict.why}`); }
     return;
@@ -1550,6 +1626,7 @@ async function autoMerge(s: State, r: Run, o: Observation, cfg: ReturnType<typeo
     openQuestion: !!openQuestion(await comments(r.issue, pr.number)),
     main: { failing: mainState.failing, pending: mainState.pending }, queue,
   });
+  r.mergePerson = verdict.person;
   if (!verdict.merge) {
     if (r.mergeWhy !== verdict.why) { r.mergeWhy = verdict.why; note(s, r.issue, `not merging ${prRef(pr.number)} on its own: ${verdict.why}`); }
     return;
@@ -1738,6 +1815,12 @@ async function main() {
   console.log(`Mission Control orchestrator for ${REPO} (${words().name}) in ${CHECKOUT} on host ${HOST}${ME ? ` as ${ME}` : ''}, taking issues labelled ${QUEUE_LABEL} (${describeScope(scope)}): up to ${cfg.maxParallel} agents, ${cfg.fewerReviews === false ? 'all three reviewers on every commit' : 'only the reviewers a commit needs'}, effort ${cfg.effort}, model ${cfg.model ?? 'default'}. Checking every ${INTERVAL}s, slowing to ${MAX_INTERVAL}s while nothing changes. State and logs: ${HOME}`);
   await takeOver();
   startedSha = (await run$('git', ['-C', SELF, 'rev-parse', 'HEAD']).catch(() => ({ stdout: '' }))).stdout.trim();
+  slackCfg = cfg.slack;
+  if (slackOn(cfg)) {
+    if (!SLACK.bot) console.warn('\n⚠ agents.slack is set, but this host has no SLACK_BOT_TOKEN, so it tells nobody in Slack (docs/SLACK.md).\n');
+    else if (!SLACK.app) console.warn('\n⚠ This host has no SLACK_APP_TOKEN: it sends to Slack, but another host must listen for the answers (docs/SLACK.md).\n');
+    else if (!ONCE) listenToSlack();
+  }
   if (untrustedCheckout()) console.warn(`\n⚠ ${TRUST_HELP} Until then no agents start.\n`);
   for (;;) {
     if (!stillOwner()) process.exit(0);

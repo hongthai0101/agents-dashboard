@@ -199,7 +199,7 @@ export type LabelObservation = Omit<MergeObservation, 'enabled' | 'protect' | 'q
  * the queue does the merging, so only migrations are left to a person. All three reviewers must have run and passed on the
  * PR's latest commit: a pass kept from an older commit, or given without a run, doesn't count.
  */
-export function mergeLabelCheck(o: LabelObservation): { merge: boolean; why: string } {
+export function mergeLabelCheck(o: LabelObservation): { merge: boolean; why: string; person?: true } {
   const missing = (['spec', 'ui', 'code'] as const).filter((k) => { const r = o.reviews[k]; return r?.verdict !== 'pass' || r.sha !== o.headSha || !!r.kept; });
   if (missing.length) return { merge: false, why: `no ${missing.join(' or ')} review ran and passed on its latest commit` };
   if (o.labels.includes(DEQUEUED_LABEL)) return { merge: false, why: 'the merge queue took it out once already' };
@@ -284,20 +284,21 @@ export interface MergeObservation {
 }
 
 /** Whether the orchestrator merges this PR now, and why not. Every safeguard must hold. */
-export function mergeCheck(o: MergeObservation): { merge: boolean; why: string } {
+export function mergeCheck(o: MergeObservation): { merge: boolean; why: string; /** Only a person can clear it. */ person?: true } {
   const no = (why: string) => ({ merge: false, why });
+  const person = (why: string) => ({ merge: false, why, person: true as const });
   if (!o.enabled) return no('auto-merge is off');
   if (o.state !== 'ready') return no('not ready');
   if (o.reviewedSha !== o.headSha) return no('the reviews are for another commit');
   if (!o.ci?.ok) return no('CI is not green');
   if (o.conflict) return no('it conflicts with the base branch');
   if (o.behind && !o.queue) return no('not up to date with the base branch');
-  if (o.labels.includes(HOLD_LABEL)) return no(`${owner()} put ${HOLD_LABEL} on it`);
+  if (o.labels.includes(HOLD_LABEL)) return person(`${owner()} put ${HOLD_LABEL} on it`);
   if (o.peNotes > 0) return no(`${owners()} latest comments aren't handled yet`);
   if (o.openQuestion) return no(`the agent asked ${owner()} a question that has no answer yet`);
-  if (o.headBranch === 'mc/decisions') return no(`the decisions log is merged by ${owner()}`);
+  if (o.headBranch === 'mc/decisions') return person(`the decisions log is merged by ${owner()}`);
   const prot = protectedFiles(o.files, o.protect);
-  if (prot.length) return no(`it changes ${prot.length === 1 ? prot[0] : `${prot.length} files ${owner()} merges (${prot.slice(0, 3).join(', ')}${prot.length > 3 ? ', …' : ''})`}`);
+  if (prot.length) return person(`it changes ${prot.length === 1 ? prot[0] : `${prot.length} files ${owner()} merges (${prot.slice(0, 3).join(', ')}${prot.length > 3 ? ', …' : ''})`}`);
   if (o.main.failing.length) return no(`the base branch is red (${o.main.failing.join(', ')})`);
   if (o.main.pending && !o.queue) return no("the base branch's checks are still running");
   return { merge: true, why: 'every safeguard holds' };
