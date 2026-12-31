@@ -4,10 +4,54 @@ This is a development life cycle for teams whose code is mostly written by Claud
 settle what only they can settle. Agents build, review, fix and merge. It works for one person with a laptop or for
 several teams with a rack of servers: the process is the same, and everything that differs is configuration.
 
+**To adopt it,** paste this into Claude Code on your own machine, with your project's folder filled in:
+
+```
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder>, then be my Cockpit.
+```
+
+Use the same prompt every time you come back: once a project is set up, it goes straight to the Cockpit.
+**Claude: your steps are in [Set it up](#set-it-up-steps-for-claude).** The rest of this page explains the process to people.
+
 > **Status: proposed design.** Each part says whether it works **today** or is still **to build**.
 > [What exists and what doesn't](#what-exists-and-what-doesnt) lists them all. Setting names marked *to build* may change.
 >
 > "AI-DLC" is also the name of a method published by AWS. This document is Mission Control's own process, not that one.
+
+## Set it up: steps for Claude
+
+You were given this page and a project folder. Do these in order. Ask before every step that writes to GitHub or changes the
+machine outside the project folder, as [AGENT.md](AGENT.md#rules-for-you) says.
+
+1. **Get this repository and read it from disk,** because a web fetch may shorten pages. Use the clone in `~/agents-dashboard` if
+   there is one (`git pull --ff-only`), otherwise
+   `git clone https://github.com/pestack26-dev/agents-dashboard ~/agents-dashboard`. Then run `npm install` there.
+2. **Look at the project.** Its folder needs a GitHub remote, and `gh auth status` must show an account that can write to it. If
+   either is missing, say what to do and stop.
+3. **Is it set up already?** It is if the default branch has `.github/control-center.json` with `agents.dispatch: true` and an open
+   issue has the label `mc:orchestrator`. Then skip to step 8.
+4. **Ask everything at once,** with your recommendation for each:
+   - Where do agents run: this machine, or another one? (Start with this one.)
+   - How many at once? (2.)
+   - May the Cockpit settle routine questions itself? (Yes. Scope, protected topics and access always wait for the owner.)
+   - Any topics to add to the protected ones? (Save this answer and the one above as [docs/COCKPIT.md](docs/COCKPIT.md) says.)
+   - Which documents hold the product spec, the design and the engineering rules?
+5. **Write the config** on a branch in the project: the `agents` block and the start script from
+   [AGENT.md, step 4](AGENT.md#4-turn-on-agents-in-the-repository), with these choices:
+   - `maxFixRounds: 2`, which makes three review rounds.
+   - Leave `autoProceed` out. With it, agents go ahead without the Cockpit or the owner.
+   - Leave `autoMerge` out. Offer it after the first few pull requests went well.
+   - `reviewers.<kind>.sources` with the documents from step 4.
+
+   Show the owner the diff, then open a pull request. It must be merged before agents can start.
+6. **Prepare the agent host and start the orchestrator:** [AGENT.md, steps 5 and 6](AGENT.md#5-prepare-the-agent-host). If the host
+   is another machine, give the owner the commands to run there. Check that its heartbeat says online.
+7. **Offer the dashboard,** which shows all of this on one screen: [AGENT.md, steps 2 and 3](AGENT.md#2-github-token-for-the-web-app-the-user-does-this).
+   It is optional: agents and the Cockpit work without it.
+8. **Be the Cockpit.** Read [docs/COCKPIT.md](docs/COCKPIT.md) and follow it from here on. After a new setup, suggest one small,
+   well-specified issue as the first run and follow it to the merge together.
+
+Report what you set up, what you checked, and what is left. Don't describe a part marked *to build* as working.
 
 ## The cycle
 
@@ -37,14 +81,14 @@ today, see [docs/GITLAB.md](docs/GITLAB.md). The new parts below are designed fo
 | Role | Who | Does |
 |---|---|---|
 | **Owner** | A person. Every issue has one: whoever opened it, or the login in its `mc:owner:<login>` label | Decides scope, answers what waits for them, approves releases |
-| **Cockpit** | The owner's own Claude Code session | Designs with the owner, writes the issue, queues it |
-| **Answerer** | Claude, on any host that stays on | Researches agents' questions and settles the routine ones |
+| **Cockpit** | A Claude Code session on the owner's own machine | Designs with the owner, writes and queues issues, researches agents' questions and settles the routine ones |
 | **Orchestrator** | The Mission Control process on each host | Starts agents and reviewers, runs the fix loop, merges |
 | **Author** | One Claude agent per issue | Writes the code and tests, opens the PR, fixes findings |
 | **Reviewers** | Three fresh Claude sessions per round: spec, UI, code | Try to find what is wrong. They never see the author's reasoning |
 
-The Cockpit and the Answerer are separate because a laptop sleeps. Design needs the owner there; watching for questions must
-not. A small team can run the Answerer on a laptop, but questions then wait whenever its lid is closed.
+The Cockpit runs beside the owner on purpose: whatever is settled for them, they see it happen. The price is that a sleeping laptop
+answers nothing, so questions wait until it wakes. The agents' hosts keep working on everything else, and
+[Slack](#questions-in-slack) will reach the owner meanwhile.
 
 ## 1. Shape: from idea to an issue an agent can build
 
@@ -54,7 +98,7 @@ issue. An issue is **ready** when a stranger could build it from the issue alone
 - [ ] The problem and who has it, in the first paragraph.
 - [ ] Acceptance criteria that a test or a screenshot can prove.
 - [ ] **Out of scope**: what the agent must not add.
-- [ ] The design as files: the HTML and a screenshot of each screen and state, committed to the repository or attached to the
+- [ ] The design as files: the HTML and a screenshot of each screen and state, committed to the repository and linked from the
       issue. A Claude Artifact link may be added, but artifacts are private by default, so agents may not be able to open it.
 - [ ] "Blocked by" links, and sub-issues if it is more than one PR of work.
 - [ ] One owner.
@@ -62,8 +106,8 @@ issue. An issue is **ready** when a stranger could build it from the issue alone
 The **scope** of an issue is its acceptance criteria and its out-of-scope list. That definition matters below, because scope is
 what an agent may never change by itself.
 
-[docs/MODELLING.md](docs/MODELLING.md) has the labels and milestones. *Today:* a feature issue form and any Claude Code
-session. *To build:* a Cockpit skill in this repository that walks through this list and refuses to queue an issue that fails it.
+[docs/MODELLING.md](docs/MODELLING.md) has the labels and milestones, and [docs/COCKPIT.md](docs/COCKPIT.md) is what the Cockpit
+follows. *Today.*
 
 ## 2. Queue: order and machine
 
@@ -125,7 +169,7 @@ depends on the kind of question:
 
 | Kind | Examples | Who decides |
 |---|---|---|
-| **Routine** | Which library, how to name something, how to handle an edge case the spec implies | The Answerer researches it and accepts a recommendation at once. The owner can overrule it |
+| **Routine** | Which library, how to name something, how to handle an edge case the spec implies | The Cockpit researches it and accepts its recommendation at once. The owner can overrule it |
 | **Scope** | Adding, dropping or changing an acceptance criterion; building something listed as out of scope | **The owner. It waits, however long that takes** |
 | **Protected** | Topics the team lists: by default money, security, production, data deletion, migrations and design changes | The owner. A team may shorten this list |
 | **Access** | A missing permission, secret or account | The owner, because no answer from Claude can fix it |
@@ -133,17 +177,18 @@ depends on the kind of question:
 **Keeping scope honest.** The author labels its own question, and an agent that wants to carry on has a reason to call a scope
 question routine. So:
 
-1. The Answerer classifies the question again without seeing the author's label. If the two differ, the stricter one wins.
+1. The Cockpit judges the question by what would change, not by what the agent calls it. If in doubt, it waits.
 2. The spec reviewer compares the PR with the issue's acceptance criteria. A difference with no decision by the owner is a
    blocking finding.
-3. The Answerer can't edit acceptance criteria. Only an owner's answer changes them, and that answer is recorded.
+3. The Cockpit changes acceptance criteria only after the owner's answer, and that answer is recorded.
 
-**Every answer leaves a trace**: what was decided, by whom (the owner or the Answerer), the reason and the alternatives, as a
-comment on the issue. The owner's decisions also go into the decision log, as they do today. A daily digest lists what the
-Answerer settled, because Claude answering Claude can be wrong in a way that later passes every review.
+**Every answer leaves a trace**: what was decided, by whom (the owner or the Cockpit), the reason and the alternatives, as a comment
+on the issue. The decision log records it too. The Cockpit tells the owner about each one, because Claude answering Claude can be
+wrong in a way that later passes every review.
 
-*Today:* if the team sets `autoProceed.minutes`, the agent goes ahead with its own recommendation after that long, unless the
-question contains a protected word. Otherwise every question waits. *To build:* the Answerer, the scope rule and the digest.
+*Today:* the Cockpit does this while its session is open. Leave `autoProceed` unset: with it, an agent goes ahead with its own
+recommendation after a wait unless the question contains a protected word, and scope is not one of them. *To build:* the
+orchestrator knows the kind of each question and enforces that scope waits, whatever the settings.
 
 ### Questions in Slack
 
@@ -159,7 +204,8 @@ question contains a protected word. Otherwise every question waits. *To build:* 
 | Kind | What the owner sees |
 |---|---|
 | Scope, protected, access | "**Needs you**", with buttons. A reminder after 4 hours, then once a day |
-| Routine | "**Settled**: chose B because …", with an **Overrule** button. Can be moved to the daily digest |
+| Routine, settled by the Cockpit | "**Settled**: chose B because …", with an **Overrule** button. Can be moved to a daily digest |
+| Routine, and the Cockpit is asleep | After 15 minutes, the question with buttons, so work doesn't have to wait for the laptop |
 | Reviews stopped after the last round, or a PR waiting for a person | "**Needs you**", with a link |
 
 - **GitHub stays the record.** Slack only carries messages. The answer is posted on the issue, naming who gave it, and the agent
@@ -215,7 +261,7 @@ is skipped when no screen changed, and its pass stands until one does. *Today*, 
 
 ```json
 "reviewers": {
-  "ui":   { "skills": ["impeccable", "ui-ux-pro-max", "design-motion-principles"] },
+  "ui":   { "skills": ["impeccable", "ui-ux-pro-max", "improve-animations", "motion"] },
   "code": { "skills": ["code-review", "security-review"] }
 }
 ```
@@ -224,9 +270,13 @@ is skipped when no screen changed, and its pass stands until one does. *Today*, 
 and a verdict counts only if the session's log shows that each skill ran. The template requires only the two code skills, which
 come with Claude Code. Design skills are third-party code that runs on your hosts, so a team chooses its own, pins their
 versions, and reads any hooks they install. The names above are examples:
-[impeccable](https://github.com/pbakaus/impeccable),
-[ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) and
-[design-motion-principles](https://github.com/kylezantos/design-motion-principles).
+
+| Skill | From | Used for |
+|---|---|---|
+| `impeccable` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Its `critique` and `audit` of the changed screens |
+| `ui-ux-pro-max` | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | Layout, type, colour and accessibility rules |
+| `improve-animations` | [emilkowalski/skills](https://github.com/emilkowalski/skills) | Its `review` of motion in a diff, which ends in Block or Approve |
+| `motion` | [Motion AI Kit](https://motion.dev/docs/ai-kit-install) | Correct, fast use of Motion. Its performance audits need a paid Motion+ plan |
 
 ## 5. Merge
 
@@ -251,7 +301,7 @@ Nothing in the process depends on team size. These are starting points:
 |---|---|---|---|
 | Hosts | Your laptop | Laptops for design, one or more servers for agents | Servers, tagged by what they can do |
 | `issueScope` | `all` | `all` on shared servers, `mine` on laptops | Logins per team |
-| Answerer | On the laptop, while it is open | On a server | One per team |
+| Cockpit | On your laptop | One per owner, on their laptop | One per owner, on their laptop |
 | Slack | Optional | Direct messages | Direct messages, with deputies |
 | `autoMerge` | Off until you trust it | On, with protected paths | On, with a merge queue |
 
@@ -260,7 +310,7 @@ Every project's settings inherit from [configs/template.json](configs/template.j
 something no setting covers adds a general setting, never a special case.
 
 **Watch four numbers** to see whether it works: time from queued to merged, how many PRs pass in round 1, how long questions wait
-for a person, and how often an owner overrules the Answerer. Many round 3 stops usually mean the specs are thin. Many
+for a person, and how often an owner overrules the Cockpit. Many round 3 stops usually mean the specs are thin. Many
 overruled answers mean too much counts as routine.
 
 ## What exists and what doesn't
@@ -272,15 +322,14 @@ overruled answers mean too much counts as routine.
 | Three reviewers, three rounds, skipping reviews that aren't needed | Today |
 | Guarded auto-merge, fixing a red default branch | Today |
 | Slots per host, a queue only one host reads, hosts limited to their people's issues | Today |
-| Proceeding with a recommendation after a wait | Today |
+| The Cockpit, as instructions Claude follows in a session, and setup from one prompt | Today |
 | Questions with a kind, options and recommendation Mission Control can read | To build, phase 1 |
-| Scope questions wait for the owner | To build, phase 1 |
+| Scope questions wait for the owner | Today, as the Cockpit's instructions. Enforced by the orchestrator: to build, phase 1 |
 | Questions and answers in Slack | To build, phase 1 |
 | Assigning issues to machines | To build, phase 2 |
 | Required reviewer skills, checked | To build, phase 3 |
-| Answerer and daily digest | To build, phase 4 |
-| Cockpit skill | To build, phase 4 |
+| The Cockpit as an installable skill, with a daily digest | To build, phase 4 |
 
 The order is deliberate. Phase 1 comes first because a question nobody sees stops work today, and because scope must be protected
-before anything answers questions automatically. Phases 2 and 3 don't depend on it and can move. In phase 4, try one owner and
-one feature from idea to merge before the whole team switches.
+by more than instructions. Phases 2 and 3 don't depend on it and can move. Before a whole team switches, try one owner and one
+feature from idea to merge.

@@ -1,5 +1,16 @@
 # Mission Control
 
+**Adopt AI-DLC in your project.** Paste this into Claude Code, with your project's folder filled in:
+
+```
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md to set up AI-DLC for <project-folder>, then be my Cockpit.
+```
+
+Claude sets up the agents, then helps you design features and hand them over. Use the same prompt whenever you come back.
+[What is AI-DLC?](AI-DLC.md)
+
+---
+
 **See your whole GitHub or GitLab backlog in 3D, then hand issues to Claude Code agents that build them, get reviewed, and come back ready to merge.**
 
 Every issue is a node, coloured by its status. Group the graph by status, module, assignee or priority and
@@ -9,9 +20,7 @@ reviewers check every pull request, and you decide what merges.
 
 ![Mission Control with a sample backlog: the orchestrator card, recommended issues and agents at work on the graph](docs/screenshot.png)
 
-> Using an AI coding agent? Point it at [AGENT.md](AGENT.md) and it will set Mission Control up for you.
->
-> Want the whole way of working, from idea to release? Read [AI-DLC.md](AI-DLC.md) (a proposed design; it says what works today).
+> Only want Mission Control, without the whole process? Point your AI coding agent at [AGENT.md](AGENT.md) and it will set it up.
 
 ## Try it in a minute (no setup)
 
