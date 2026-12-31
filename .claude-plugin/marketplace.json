@@ -1,0 +1,12 @@
+{
+  "name": "agents-dashboard",
+  "description": "Skills for AI-DLC, the way of working in Mission Control",
+  "owner": { "name": "Mission Control" },
+  "plugins": [
+    {
+      "name": "cockpit",
+      "source": "./plugins/cockpit",
+      "description": "Be the product manager's side of AI-DLC: shape issues, answer agents' questions, sum up what happened"
+    }
+  ]
+}
