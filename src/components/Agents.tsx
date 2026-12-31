@@ -285,9 +285,9 @@ export function OrchestratorCard() {
           </div>
           {(() => {
             // One row per host; a lone host only gets a row when it can be restarted from here.
-            const hosts = st.hosts ?? (st.restartable && st.issue ? [{ host: st.host, at: st.at, online: !!orch?.online, agents: st.agents.length, maxParallel: st.maxParallel, issue: st.issue, restartable: true }] : []);
+            const hosts = st.hosts ?? (st.restartable && st.issue ? [{ host: st.host, at: st.at, online: !!orch?.online, agents: st.agents.length, maxParallel: st.maxParallel, issue: st.issue, restartable: true, scope: st.scope }] : []);
             return !!hosts.length && <ul className="feed orch-hosts">{hosts.map((h) => (
-              <li key={h.host}><span className="agent-dot" data-state={h.online ? 'working' : 'stalled'} /><span className="mono">{h.host}</span> {h.online ? `${h.agents}/${h.maxParallel} agents` : `offline since ${ago(h.at)}`}
+              <li key={h.host}><span className="agent-dot" data-state={h.online ? 'working' : 'stalled'} /><span className="mono">{h.host}</span> {h.online ? `${h.agents}/${h.maxParallel} agents${h.scope ? ` · ${h.scope}` : ''}` : `offline since ${ago(h.at)}`}
                 {h.restartable && h.issue && <RestartHost host={h.host} issue={h.issue} />}</li>
             ))}</ul>;
           })()}

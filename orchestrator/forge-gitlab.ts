@@ -16,7 +16,7 @@ const run$ = promisify(execFile);
 /* ---------- GitLab shapes and their mapping (pure, tested in forge-gitlab.test.ts) ---------- */
 export interface GlIssue {
   iid: number; title: string; state: 'opened' | 'closed'; description: string | null; labels: string[];
-  assignees?: { username: string }[]; milestone?: { title: string; iid?: number } | null; web_url?: string; project_id?: number;
+  author?: { username?: string } | null; assignees?: { username: string }[]; milestone?: { title: string; iid?: number } | null; web_url?: string; project_id?: number;
   link_type?: 'relates_to' | 'blocks' | 'is_blocked_by';
 }
 export interface GlMr {
@@ -33,7 +33,7 @@ export interface GlNote { id: number; body: string; created_at: string; system?:
 export function glIssue(i: GlIssue): ForgeIssue {
   return {
     number: i.iid, title: i.title, state: i.state === 'opened' ? 'open' : 'closed', body: i.description ?? '',
-    labels: i.labels.map((name) => ({ name })), assignees: (i.assignees ?? []).map((a) => ({ login: a.username })),
+    labels: i.labels.map((name) => ({ name })), assignees: (i.assignees ?? []).map((a) => ({ login: a.username })), ...(i.author?.username ? { user: { login: i.author.username } } : {}),
     milestone: i.milestone ? { title: i.milestone.title, ...(i.milestone.iid !== undefined ? { number: i.milestone.iid } : {}) } : null, openSubIssues: 0,
   };
 }
@@ -131,6 +131,7 @@ export function gitlabForge(repo: string, checkout: string, home: string): Forge
   return {
     kind: 'gitlab',
     auth: async () => { await glab(['auth', 'status']); },
+    me: async () => (JSON.parse(await glab(['api', 'user'])) as { username: string }).username,
     async ensureLabels(want) {
       for (const [name, color, description] of want) {
         await send('POST', 'labels', { name, color: `#${color}`, description })

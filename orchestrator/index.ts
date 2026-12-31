@@ -1,7 +1,7 @@
 /**
  * Mission Control orchestrator: runs on a machine next to the repository checkout (a laptop, or an agent host).
  *
- *   npm run orchestrator -- --repo acme/shop --checkout ~/Code/shop [--host dev-mac] [--queue dana] [--max-parallel 3]
+ *   npm run orchestrator -- --repo acme/shop --checkout ~/Code/shop [--host dev-mac] [--queue dana] [--issues mine] [--max-parallel 3]
  *
  * Several hosts (a laptop and a cloud VM, say) can run it for the same repo: they share one queue,
  * the repo's start command (its claim) decides who takes an issue, and each host has its own heartbeat issue.
@@ -43,6 +43,7 @@ import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
 import { CLAIM_REFRESH_MS, REREVIEW_LABEL, REVIEWS_CONTEXT, REVIEW_SLOTS, RELEASED, SIGNED_OUT_MS, headsSeen, namedIssue, outsideCandidates, outsideRoom, readStatuses, reviewEnv, reviewState, signedOut, statusText, type Heads, type OutsideReview, type ReviewState } from './outside';
 import { MC_MARK, answeredNote, appendDecisions, commentAuthor, commentedNote, contextPack, isHuman, parseDecisions, scribePrompt, type Comment, type Decision, type DecisionInput } from './context';
 import { DEFAULT_REVIEWERS, REVIEWER_DENY, REVIEWER_TOOLS, authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
+import { describeScope, inScope, resolveScope, type IssueScope } from './scope';
 import { MERGE_LABEL, mergeLabelCheck, autoMergeProtect, FLAKY_LABEL, checksPending, requiredRuns, HOLD_LABEL, MAIN_FIX_LABEL, flakyIssueBody, mainFixPrompt, mainFixResumePrompt, mainFixStep, losesMainFixLock, mergeCheck, recordFlakes, type Flake, type MainFix } from './autopilot';
 
 const run$ = promisify(execFile);
@@ -108,8 +109,15 @@ if (ADD_MERGE_LABEL && KIND !== 'github') {
 if (OWN_QUEUE && !isQueueName(QUEUE)) {
   console.error('--queue needs a name of lowercase letters, digits and dashes, at most 30 characters, such as --queue dana.'); process.exit(1);
 }
+/** Whose issues this host works on (scope.ts): all, mine, or logins. Wins over the repo's agents.issueScope. */
+const ISSUES_FLAG = opt('issues');
+if (argv.includes('--issues') && (!ISSUES_FLAG?.trim() || ISSUES_FLAG.startsWith('--'))) {
+  console.error('--issues needs all, mine, or logins such as alice,bob.'); process.exit(1); // never fall back to everyone's issues
+}
+/** The login this host's gh or glab is signed in as, read once at start (for the scope "mine"). */
+let ME: string | null = null;
 if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
-  console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--queue name] [--all-reviews [--merge-label]] [--max-parallel n] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
+  console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--queue name] [--all-reviews [--merge-label]] [--issues all|mine|login,…] [--max-parallel n] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
 }
 
 const HOME = join(homedir(), '.mission-control', REPO.replaceAll('/', '__'));
@@ -209,6 +217,15 @@ function loadConfig(): Required<Pick<AgentsConfig, 'maxParallel' | 'start' | 'cl
   const c = { maxParallel: 3, start: defaultStart(), claudeArgs: ['--permission-mode', 'acceptEdits'], maxFixRounds: 2, stallMinutes: 30, decisionsFile: 'docs/product/decisions.md', effort: 'high', ...a };
   // Every author run gets the effort level (default high) and the model, if set, unless claudeArgs already sets them.
   return { ...c, ...(ALL_REVIEWS ? { fewerReviews: false } : {}), claudeArgs: withModel(withEffort(c.claudeArgs, c.effort), c.model), maxParallel: hostMaxParallel({ host: HOST, flag: MAX_PARALLEL, perHost: a.hostMaxParallel, repo: c.maxParallel }) };
+}
+
+/** This host's scope for this check: the --issues flag, else agents.issueScope, else every issue. */
+let lastScope = '';
+function scopeNow(cfg: AgentsConfig, s?: State): IssueScope {
+  const scope = resolveScope(ISSUES_FLAG ?? cfg.issueScope, ME);
+  const said = describeScope(scope);
+  if (s && said !== lastScope) { if (lastScope) note(s, null, `now working on ${said}`); lastScope = said; }
+  return scope;
 }
 
 /* ---------- state ---------- */
@@ -591,7 +608,9 @@ async function tick(s: State) {
   const lim = { maxFixRounds: cfg.maxFixRounds, stallMinutes: cfg.stallMinutes, hungMinutes: cfg.hungMinutes ?? 60 };
 
   // 1. The queue, and each item's dependencies.
-  const queued = (await forge.openIssues(QUEUE_LABEL)).filter((i) => !s.runs.some((r) => r.issue === i.number));
+  // Only this host's people's issues (agents.issueScope / --issues): the rest stay queued for their own hosts.
+  const scope = scopeNow(cfg, s);
+  const queued = (await forge.openIssues(QUEUE_LABEL)).filter((i) => !s.runs.some((r) => r.issue === i.number) && inScope(scope, i));
   const queue: { issue: number; key: string; title: string; requestedAt: string; waitingOn: number[]; rank: number; note?: string }[] = [];
   for (const i of queued) {
     const blockers = await forge.blockedBy(i.number).catch(() => []);
@@ -630,6 +649,7 @@ async function tick(s: State) {
     if (!(await allow(s, cfg, null, 'other'))) break;
     const now = await forge.issue(n).catch(() => null);
     if (!now || now.state !== 'open' || !now.labels.some((l) => l.name === QUEUE_LABEL)) { note(s, n, 'skipped: no longer queued (another orchestrator host may have taken it)'); continue; }
+    if (!inScope(scope, now)) { note(s, n, 'skipped: handed to someone else (mc:owner:)'); continue; }
     try {
       // MC_PROJECT: the GitLab start script names the project instead of letting glab guess among the checkout's remotes.
       const out = await run$('bash', ['-lc', cfg.start.replace(/\{n\}/g, String(n))], { cwd: CHECKOUT, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, MC_PROJECT: REPO! } });
@@ -700,7 +720,9 @@ async function autoDispatch(s: State, cfg: ReturnType<typeof loadConfig>, want: 
   if (Date.now() - lastDispatchScan < 5 * 60_000) return;
   lastDispatchScan = Date.now();
   const ad = cfg.autoDispatch!;
-  const open = await forge.allOpenIssues();
+  // Only this host's people's issues: another person's backlog is theirs to dispatch.
+  const scope = scopeNow(cfg);
+  const open = (await forge.allOpenIssues()).filter((i) => inScope(scope, i));
   const ranked = dispatchCandidates(open.map((i) => ({
     number: i.number, labels: i.labels.map((l) => l.name), assignees: i.assignees.length, isPr: false, openSubIssues: i.openSubIssues,
     milestone: i.milestone?.number ?? null, milestoneTitle: i.milestone?.title ?? null,
@@ -1579,6 +1601,7 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
     log: s.log.slice(0, 25),
     ...(s.statusIssue ? { issue: s.statusIssue } : {}), restartable: SUPERVISED, ...(s.holdStarts ? { startsOnHold: true } : {}),
     ...(spend ? { usage: spend } : {}),
+    ...(scopeNow(cfg).all ? {} : { scope: describeScope(scopeNow(cfg)) }),
   };
   const fingerprint = JSON.stringify({ ...status, at: '', intervalSeconds: 0 });
   changed = fingerprint !== s.lastStatus;
@@ -1587,7 +1610,7 @@ async function heartbeat(s: State, cfg: ReturnType<typeof loadConfig>, queue: { 
   const human = [
     'This issue is the heartbeat of the Mission Control orchestrator. Leave it open; the orchestrator rewrites it every few minutes.',
     '',
-    `**Host:** ${status.host} · **Last check:** ${status.at} · **Agents:** ${status.agents.length}/${status.maxParallel} · **Queued:** ${status.queue.length}${s.holdStarts ? ' · **Starts on hold** (comment `resume` to start queued issues again)' : ''}`,
+    `**Host:** ${status.host} · **Last check:** ${status.at} · **Agents:** ${status.agents.length}/${status.maxParallel} · **Queued:** ${status.queue.length}${status.scope ? ` · **Works on:** ${status.scope}` : ''}${s.holdStarts ? ' · **Starts on hold** (comment `resume` to start queued issues again)' : ''}`,
     '',
     '| Issue | Agent | State | Round | PR |', '|---|---|---|---|---|',
     ...status.agents.map((a) => `| #${a.issue} ${a.key} | ${a.name} | ${AGENT_STATES[a.state].label} | ${a.round} | ${a.pr ? prRef(a.pr) : ''} |`),
@@ -1686,7 +1709,10 @@ async function main() {
   await run$('claude', ['--version']).catch(() => { console.error('Claude Code is not on PATH. Install it first.'); process.exit(1); });
   await ensureLabels();
   const cfg = loadConfig();
-  console.log(`Mission Control orchestrator for ${REPO} (${words().name}) in ${CHECKOUT} on host ${HOST}, taking issues labelled ${QUEUE_LABEL}: up to ${cfg.maxParallel} agents, ${cfg.fewerReviews === false ? 'all three reviewers on every commit' : 'only the reviewers a commit needs'}, effort ${cfg.effort}, model ${cfg.model ?? 'default'}. Checking every ${INTERVAL}s, slowing to ${MAX_INTERVAL}s while nothing changes. State and logs: ${HOME}`);
+  ME = (await forge.me().catch(() => '')).trim() || null;
+  const scope = scopeNow(cfg);
+  if (!scope.all && !scope.logins.length) console.warn(`\n⚠ This host works only on your own issues, but it couldn't read your ${words().name} login. Until it can, no agents start. Pass --issues <login> to name it.\n`);
+  console.log(`Mission Control orchestrator for ${REPO} (${words().name}) in ${CHECKOUT} on host ${HOST}${ME ? ` as ${ME}` : ''}, taking issues labelled ${QUEUE_LABEL} (${describeScope(scope)}): up to ${cfg.maxParallel} agents, ${cfg.fewerReviews === false ? 'all three reviewers on every commit' : 'only the reviewers a commit needs'}, effort ${cfg.effort}, model ${cfg.model ?? 'default'}. Checking every ${INTERVAL}s, slowing to ${MAX_INTERVAL}s while nothing changes. State and logs: ${HOME}`);
   await takeOver();
   startedSha = (await run$('git', ['-C', SELF, 'rev-parse', 'HEAD']).catch(() => ({ stdout: '' }))).stdout.trim();
   if (untrustedCheckout()) console.warn(`\n⚠ ${TRUST_HELP} Until then no agents start.\n`);
