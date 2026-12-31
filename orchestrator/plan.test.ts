@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoProceed, startsCommand, nextRank, noWorktreeSlot, fixPrompt, openQuestion, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, requestNote, step, type Observation, type Run } from './plan';
+import { autoProceed, pinnedCommit, startsCommand, nextRank, noWorktreeSlot, fixPrompt, openQuestion, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, requestNote, step, type Observation, type Run } from './plan';
 import { authorPrompt, reviewComment, reviewerPrompt } from './reviewers';
 import { setOwnerName } from '../shared/agents';
 
@@ -254,4 +254,12 @@ describe('autoProceed', () => {
     const c = (body: string, t: string) => ({ body, created_at: t });
     expect(openQuestion([c('agent-question: A or B?', '1'), c('<!-- mc -->\nagent-proceed: going ahead', '2')])).toBeNull();
   });
+});
+
+describe('pinnedCommit (--pin)', () => {
+  const sha = 'a'.repeat(40);
+  it('takes a full commit from the first line', () => {
+    expect(pinnedCommit(`${sha}\n`)).toBe(sha);
+  });
+  it.each(['', 'main', 'abc1234', `${sha}0`, `# note\n${sha}`])('ignores %j', (t) => { expect(pinnedCommit(t)).toBeNull(); });
 });

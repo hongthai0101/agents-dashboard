@@ -646,6 +646,11 @@ export function startsCommand(body: string): 'hold' | 'resume' | null {
   return m ? (m[1].toLowerCase() === 'resume' ? 'resume' : 'hold') : null;
 }
 
+/** The commit a pin file (--pin) names: its first line, a full SHA. Anything else is no pin, so a host never moves to a branch or a typo. */
+export function pinnedCommit(text: string): string | null {
+  return text.split('\n')[0].trim().match(/^[0-9a-f]{40}$/)?.[0] ?? null;
+}
+
 /** Whether a change to the orchestrator's own repo needs a restart to take effect: its code, or its dependencies. */
 export function codeChanged(files: string[]): boolean {
   return files.some((f) => /^(orchestrator|shared)\//.test(f) || /^package(-lock)?\.json$/.test(f));

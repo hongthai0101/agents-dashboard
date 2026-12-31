@@ -36,7 +36,7 @@ import {
   AGENT_STATES, Owner, agentThread, PAUSED_LABEL, isQueueName, queueLabel, REPAIR_LABEL, REVIEW_KINDS, STATUS_LABEL, decodeStatus, encodeStatus, issueRunSettings, owner, owners, setOwnerName,
   type AgentState, type AgentsConfig, type OrchestratorStatus, type ReviewKind,
 } from '../shared/agents';
-import { AUTO_PROCEED_PROTECT, BUSY, autoProceed, startRemoves, hostMaxParallel, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, reopenFailed, reviewsToRun, refundReview, chargeLaunches, failingChecks, holdExpired, rankRepairs, repairTurns, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, dispatchCandidates, ejectedFromQueue, queueRuns, failedQueueJobs, type QueueJob, checkBuckets, closingPr, codeChanged, inSystemService, prCi, runPr, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
+import { AUTO_PROCEED_PROTECT, BUSY, autoProceed, startRemoves, hostMaxParallel, requestNote, behindPrs, freeSlots, DEFAULT_BUDGET, LIMIT_RESUME_PROMPT, reopenFailed, reviewsToRun, refundReview, chargeLaunches, failingChecks, holdExpired, rankRepairs, repairTurns, nextInterval, overBudget, lostClaim, noWorktreeSlot, nextRank, fastLane, givesUpLock, usageLimit, openQuestion, ownStatusIssue, withEffort, withModel, authorArgs, parseResult, parseSessionId, parseStartOutput, parseVerdict, pickStarts, dispatchCandidates, ejectedFromQueue, queueRuns, failedQueueJobs, type QueueJob, checkBuckets, closingPr, codeChanged, pinnedCommit, inSystemService, prCi, runPr, step, wantsRestart, startsCommand, type Action, type Observation, type Run } from './plan';
 import { RESERVE_LIMIT, accountOf, authEnv, freshTokens, logTag, markLimited, nextAccount, parseAccounts, spentUntil, type TokenState } from './tokens';
 import { GRAPH_OFF_LINE, collect, graphTrialOff, prune } from './usage';
 import { summarize, type RunUsage, type UsageSummary } from '../shared/usage';
@@ -67,6 +67,12 @@ const ONCE = argv.includes('--once');
  * INVOCATION_ID (a cloud agent host's systemd service, say, whose start updates both checkouts to main). */
 const SELF = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SUPERVISED = !!process.env.INVOCATION_ID || argv.includes('--self-update') || underSystemService();
+/**
+ * --pin <file>: a file in the repository the agents work on that names the orchestrator commit its hosts run. A supervised
+ * host then follows that file instead of this repository's main, so a merge here runs nowhere until that repo takes it.
+ */
+const PIN = argv.includes('--pin') ? opt('pin') ?? '' : undefined;
+if (PIN !== undefined && (!PIN || PIN.startsWith('-'))) { console.error('--pin needs a file path in the repository, such as mission-control/commit.'); process.exit(1); }
 /** This process or one of its ancestors (the service's root wrapper, before `su agent`) runs in a systemd service. */
 function underSystemService(): boolean {
   let pid: string = 'self';
@@ -117,7 +123,7 @@ if (argv.includes('--issues') && (!ISSUES_FLAG?.trim() || ISSUES_FLAG.startsWith
 /** The login this host's gh or glab is signed in as, read once at start (for the scope "mine"). */
 let ME: string | null = null;
 if (!REPO || (MAX_PARALLEL !== undefined && !(MAX_PARALLEL >= 0))) {
-  console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--queue name] [--all-reviews [--merge-label]] [--issues all|mine|login,…] [--max-parallel n] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
+  console.error('Usage: npm run orchestrator -- --repo owner/name|gitlab:group/project [--checkout path] [--host name] [--queue name] [--all-reviews [--merge-label]] [--issues all|mine|login,…] [--max-parallel n] [--pin file] [--interval 60] [--max-interval 300] [--once]'); process.exit(1);
 }
 
 const HOME = join(homedir(), '.mission-control', REPO.replaceAll('/', '__'));
@@ -1691,6 +1697,12 @@ async function restartWanted(s: State): Promise<string | null> {
         return 'asked on the heartbeat issue';
       }
     }
+  }
+  if (SUPERVISED && startedSha && PIN !== undefined) {
+    // loadConfig fetched the base branch in this check. An unreadable pin keeps the version that runs.
+    const pin = pinnedCommit((await run$('git', ['-C', CHECKOUT, 'show', `origin/${BASE}:${PIN}`]).catch(() => ({ stdout: '' }))).stdout);
+    if (pin && pin !== startedSha && s.restartedFor !== pin) { s.restartedFor = pin; return `${PIN} now names ${pin.slice(0, 7)}`; }
+    return null;
   }
   if (SUPERVISED && startedSha) {
     await run$('git', ['-C', SELF, 'fetch', '-q', 'origin', 'main'], { timeout: 60_000 });
