@@ -28,7 +28,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { forgeFromRemote, parseRepoRef, prRef, setForge, forge as words, type ForgeKind } from '../shared/forge';
+import { forgeFromRemote, parseRepoRef, remoteParts, prRef, setForge, forge as words, type ForgeKind } from '../shared/forge';
 import type { Forge, ForgePull, OpenPull } from './forge';
 import { githubForge } from './forge-github';
 import { gitlabForge } from './forge-gitlab';
@@ -572,7 +572,7 @@ async function proceedUnanswered(s: State, r: Run, cfg: ReturnType<typeof loadCo
 /** An issue's web address (GitLab's host is read from the checkout's remote). */
 const issueUrl = (() => {
   let gl = 'gitlab.com';
-  if (KIND === 'gitlab') try { gl = forgeFromRemote(execFileSync('git', ['-C', CHECKOUT, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }))?.host ?? gl; } catch { /* no remote */ }
+  if (KIND === 'gitlab') try { gl = remoteParts(execFileSync('git', ['-C', CHECKOUT, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }))?.host ?? gl; } catch { /* no remote */ }
   return (n: number) => (KIND === 'gitlab' ? `https://${gl}/${REPO}/-/issues/${n}` : `https://github.com/${REPO}/issues/${n}`);
 })();
 /** What waits for a person on this run right now. */

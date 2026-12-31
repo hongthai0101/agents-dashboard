@@ -7,6 +7,9 @@ questions where the owner can see it. You don't write the feature code: the agen
 You need `gh` signed in as the owner, with write access to the repository. `OWNER/NAME` below is that repository, and `ME` is
 the owner's login (`gh api user --jq .login`).
 
+**On GitLab,** use `glab` instead, signed in as the owner with the Developer role or more. [Commands for Claude](GITLAB.md#commands-for-claude)
+has the form of every command below. The config file is `.gitlab/control-center.json`, and a pull request is a merge request.
+
 ## Start of every session
 
 1. Read the owner's choices from `~/.mission-control/cockpit/OWNER__NAME.md`. If the file doesn't exist, ask: may you settle routine
@@ -25,12 +28,17 @@ the owner's login (`gh api user --jq .login`).
 Talk the idea through before writing anything. Challenge it: who needs it, what is the smallest useful version, what could go
 wrong. Where there is something to see, make a clickable HTML design and let the owner react to it.
 
+**The owner may be a product owner, not an engineer.** Talk about users, behaviour and what counts as done. Don't ask them technical
+questions: look the answers up in the code, and write what you found, or what an engineer should confirm, in the issue.
+
 Then write the issue and check it against the **ready** list in [AI-DLC.md](../AI-DLC.md#1-shape-from-idea-to-an-issue-an-agent-can-build).
 Say which items fail and fix them with the owner. Don't queue an issue that isn't ready.
 
 - **Design files** go into the repository (default `docs/design/`): the HTML and a screenshot of each screen and state, by pull
   request. Queue the issue after that merges, because agents start from the default branch.
 - **Show the owner the issue before you create it.** Then create it with `gh issue create -R OWNER/NAME`.
+- **"Add it to the backlog" means create it, not queue it.** Look for an open issue about the same thing first. Give it the labels and
+  milestone the project already uses. If someone else opened the issue, or will answer for it, add `mc:owner:<login>`.
 - **Queue it when the owner says so**, with the exact label and comment in [AGENT.md, step 8](../AGENT.md#8-chat-with-the-orchestrator),
   row "Hand an issue to an agent". Use `next:1` to `next:5` for the order.
 
@@ -116,10 +124,10 @@ starts with `**Decided by the owner**`. Never post an answer they didn't give, a
 ## The digest
 
 ```bash
-cd ~/agents-dashboard && npm run --silent digest -- --repo OWNER/NAME
+cd ~/agents-dashboard && npm run --silent digest -- --checkout <project-folder>
 ```
 
-It reads GitHub, changes nothing there and prints the owner's issues: what waits for them (questions, pull requests ready to merge,
+It reads GitHub or GitLab, changes nothing there and prints the owner's issues: what waits for them (questions, pull requests ready to merge,
 stopped agents), what the Cockpit or an agent settled for them, and what was finished, is being built or is queued. Without
 `--since` it covers the time since the last time it ran that way on this machine, so nothing is missed or told twice. With
 `--since 24h` it covers that long and remembers nothing. `--all` shows everyone's issues.

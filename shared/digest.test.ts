@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OrchestratorStatus, ThreadComment } from './agents';
 import { digest, oneLine, parseSince, settled, type DigestInput, type DigestIssue } from './digest';
+import { setForge } from './forge';
 
 const now = Date.parse('2026-12-31T12:00:00Z');
 const ago = (h: number) => new Date(now - h * 3_600_000).toISOString();
@@ -20,8 +21,8 @@ describe("the owner's digest", () => {
     }));
     expect(out).toContain('## Waiting for you (3)');
     expect(out).toContain('- **Question (scope)**, for 5 h: [#1](https://x/1) Issue 1. Drop CSV export? The agent recommends: Keep it.');
-    expect(out).toContain('- **Ready to merge:** [#2](https://x/2) Issue 2, PR 102');
-    expect(out).toContain('- **Stopped:** [#3](https://x/3) Issue 3, PR 103. Still failing after 2 fix rounds');
+    expect(out).toContain('- **Ready to merge:** [#2](https://x/2) Issue 2, PR #102');
+    expect(out).toContain('- **Stopped:** [#3](https://x/3) Issue 3, PR #103. Still failing after 2 fix rounds');
   });
   it('lists everything settled without the owner since then, and nothing older', () => {
     const c = '**Settled by the Cockpit** (routine question; reply here to overrule it)\n\n**Decision:** Use the existing client.\n**Why:** …';
@@ -45,6 +46,13 @@ describe("the owner's digest", () => {
     expect(out).toContain('Issue 5, blocked by #4');
     expect(out).toContain('Hosts offline: dana-mac (last seen 3 h ago).');
   });
+  it("writes a merge request the way GitLab links it", () => {
+    setForge('gitlab');
+    const out = digest(base({ issues: [issue(2, ['agent:a', 'agent-state:ready'])], statuses: [status('h', 0, { agents: [{ issue: 2, key: '#2', name: 'a', state: 'ready', round: 1, pr: 102, since: ago(1) }] })] }));
+    setForge('github');
+    expect(out).toContain('MR !102');
+  });
+
   it('is short when there is nothing', () => expect(digest(base({}))).toBe('# acme/shop: since 24 h ago, issues of dana\n\nNothing waits for you, and nothing happened.\n'));
   it("keeps other people's text on one line, without hidden comments", () => {
     expect(oneLine('a\n\n# b <!-- hidden --> c')).toBe('a # b c');

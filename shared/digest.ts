@@ -3,6 +3,7 @@
  * looked. Built from the same labels, comments and heartbeats as everything else (docs/COCKPIT.md, "The digest").
  */
 import { agentInfo, agentThread, isOnline, type AgentsConfig, type OrchestratorStatus, type ThreadComment } from './agents';
+import { prRef } from './forge';
 import { issueOwners, poolHosts, waitingForHost, wantedHosts } from './hosts';
 
 export interface DigestIssue {
@@ -46,7 +47,7 @@ export function digest(o: DigestInput): string {
   const byNumber = new Map(mine.map((i) => [i.number, i]));
   const link = (i: DigestIssue) => `[#${i.number}](${i.html_url}) ${oneLine(i.title, 90)}`;
   const agents = new Map(o.statuses.flatMap((s) => s.agents.map((a) => [a.issue, { ...a, host: s.host }] as const)));
-  const pr = (n: number | null | undefined) => (n ? `, PR ${n}` : '');
+  const pr = (n: number | null | undefined) => (n ? `, ${prRef(n)}` : '');
   const hosts = o.statuses.flatMap((s) => poolHosts({ ...s, hosts: undefined }, o.cfg, now));
 
   const waits: string[] = [], building: string[] = [], queued: string[] = [];

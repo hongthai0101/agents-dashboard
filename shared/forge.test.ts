@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { forge, forgeFromRemote, parseRepoRef, prRef, setForge } from './forge';
+import { forge, forgeFromRemote, parseRepoRef, prRef, remoteParts, setForge } from './forge';
 
 describe('repository references', () => {
   it('reads owner/name as GitHub and gitlab:group/project as GitLab, subgroups included', () => {
@@ -26,6 +26,8 @@ describe('repository references', () => {
     expect(forgeFromRemote('ssh://git@gitlab.example.org:2222/team/app.git')).toEqual({ kind: 'gitlab', repo: 'team/app', host: 'gitlab.example.org' });
     expect(forgeFromRemote('https://oauth2:secret@gitlab.com/g/p')).toEqual({ kind: 'gitlab', repo: 'g/p', host: 'gitlab.com' });
     expect(forgeFromRemote('https://bitbucket.org/a/b.git')).toBeNull();
+    // A self-managed GitLab under another name is given with --repo gitlab:…, and its address still comes from the remote.
+    expect(remoteParts('git@code.example.org:team/sub/app.git')).toEqual({ host: 'code.example.org', repo: 'team/sub/app' });
   });
 });
 

@@ -67,14 +67,24 @@ export function parseRepoRef(ref: string): { kind: ForgeKind; repo: string } | n
   return { kind, repo: m[2] };
 }
 
+/** The host and project path in a git remote URL (https or ssh), or null when it isn't one. */
+export function remoteParts(url: string): { host: string; repo: string } | null {
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/]+@)([^/:]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m && { host: m[1], repo: m[2] };
+}
+
+/** Whether a GitLab project's member list gives this username Developer access or more. */
+export const glCanWrite = (members: { username: string; access_level: number }[], login: string): boolean =>
+  members.some((m) => m.username.toLowerCase() === login.toLowerCase() && m.access_level >= 30);
+
 /**
  * The forge and project path from a git remote URL (https or ssh), or null when it is neither GitHub nor GitLab.
  * Any host with "gitlab" in its name counts as GitLab, so self-managed instances work.
  */
 export function forgeFromRemote(url: string): { kind: ForgeKind; repo: string; host: string } | null {
-  const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/]+@)([^/:]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/.exec(url.trim());
+  const m = remoteParts(url);
   if (!m) return null;
-  const [, host, repo] = m;
+  const { host, repo } = m;
   if (host === 'github.com') return repo.split('/').length === 2 ? { kind: 'github', repo, host } : null;
   if (/gitlab/i.test(host)) return { kind: 'gitlab', repo, host };
   return null;

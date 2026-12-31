@@ -10,6 +10,14 @@ Claude sets up the project, starts the agents on your machine, then helps you de
 prompt whenever you come back, and on each teammate's machine. To run no agents on a machine, leave out "with … on this machine".
 [What is AI-DLC?](AI-DLC.md)
 
+**Product owners** use a shorter prompt. It needs no agents on their machine, and a repository link works in place of the folder:
+
+```
+Follow https://github.com/pestack26-dev/agents-dashboard/blob/main/AI-DLC.md for <project-folder>. Be my Cockpit. I want to add this to the backlog: <idea>
+```
+
+GitHub and GitLab projects both work, with the same prompts.
+
 Or install it as a skill, then type `/cockpit:start 2 agents` in your project, and `/cockpit:digest` for a summary of the last day:
 
 ```
@@ -54,7 +62,7 @@ state, so you can click around everything below. Nothing leaves your machine.
 - **Answer questions where you see them.** When an agent needs a decision it asks on the issue; the Inspector shows
   the question with a reply box. Your answer resumes the same agent session, and a scribe records the decision so
   later agents follow it.
-- **Merge.** When the reviewers pass and CI is green the issue turns green ("ready"). You merge on GitHub (or turn on
+- **Merge.** When the reviewers pass and CI is green the issue turns green ("ready"). You merge it (or turn on
   guarded auto-merge for app code).
 
 ## How assigning work to agents works
@@ -90,7 +98,7 @@ Full details: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Set it up for your repository
 
-You need **Node.js 20+** and a GitHub repository with issues. Agents additionally need a machine with **git**, the
+You need **Node.js 20+** and a GitHub or GitLab repository with issues. Agents additionally need a machine with **git**, the
 **GitHub CLI** and **Claude Code**. **GitLab** projects work too, with `glab` in place of `gh`: see
 [docs/GITLAB.md](docs/GITLAB.md).
 

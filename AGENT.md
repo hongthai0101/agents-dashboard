@@ -1,11 +1,12 @@
 # AGENT.md: set up Mission Control for a user
 
-You are an AI coding agent. The user wants Mission Control running on their GitHub repository, and probably wants to
+You are an AI coding agent. The user wants Mission Control running on their GitHub or GitLab repository, and probably wants to
 hand backlog issues to Claude Code agents. Follow these steps in order. Do the work yourself where you can; stop and
 ask the user only where a step says so.
 
 **GitLab project?** The steps are the same with `glab` in place of `gh` and `gitlab:group/project` in place of
-`owner/name`; read [docs/GITLAB.md](docs/GITLAB.md) for the settings and what differs.
+`owner/name`. Read [docs/GITLAB.md](docs/GITLAB.md) first: it has the settings, what differs, and
+[the `glab` form of each command below](docs/GITLAB.md#commands-for-claude).
 
 **Only here to talk to an orchestrator that is already running?** (For example: "read this AGENT.md and help me chat
 with the orchestrator for my web-desktop repo".) Skip the setup and go straight to

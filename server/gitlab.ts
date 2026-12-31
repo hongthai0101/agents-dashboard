@@ -6,6 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { glCanWrite } from '../shared/forge';
 import type { RawIssue } from '../shared/types';
 import { GitHubError } from './github';
 import type { IssueSource } from './issueSync';
@@ -172,13 +173,32 @@ export async function fetchReadiness(repo: string, n: number) {
 export async function addLabels(repo: string, n: number, labels: string[]) {
   await call('PUT', `${proj(repo)}/issues/${n}`, { add_labels: labels.join(',') });
 }
-/** An issue's comments (the latest 100), oldest first, without GitLab's own activity notes. */
-export async function fetchComments(repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string } }[]> {
-  const [i, notes] = await Promise.all([
+const writers = new Map<string, { at: number; ok: Promise<boolean | null> }>();
+/** Whether this login may write to the project, kept for ten minutes; null when these credentials can't read the member list. */
+function canWrite(repo: string, login: string): Promise<boolean | null> {
+  const key = `${repo} ${login}`, hit = writers.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.ok;
+  const ok = call<{ username: string; access_level: number }[]>('GET', `${proj(repo)}/members/all?query=${encodeURIComponent(login)}&per_page=100`).then((m) => glCanWrite(m, login), () => null);
+  if (writers.size > 1_000) writers.clear();
+  writers.set(key, { at: Date.now(), ok });
+  void ok.then((v) => { if (v === null) writers.delete(key); });
+  return ok;
+}
+/**
+ * An issue's comments (the latest 100), oldest first, without GitLab's own activity notes. GitLab doesn't say how a commenter
+ * relates to the project, so that is read from its members, and given in GitHub's words for insiderComments().
+ */
+export async function fetchComments(repo: string, n: number): Promise<{ body: string; created_at: string; html_url: string; user?: { type?: string; login?: string }; author_association?: string }[]> {
+  const [i, all] = await Promise.all([
     call<GlIssue>('GET', `${proj(repo)}/issues/${n}`),
-    call<{ id: number; body: string; created_at: string; system: boolean }[]>('GET', `${proj(repo)}/issues/${n}/notes?sort=desc&order_by=created_at&per_page=100`),
+    call<{ id: number; body: string; created_at: string; system: boolean; author?: { username: string } }[]>('GET', `${proj(repo)}/issues/${n}/notes?sort=desc&order_by=created_at&per_page=100`),
   ]);
-  return notes.filter((x) => !x.system).reverse().map((x) => ({ body: x.body, created_at: x.created_at, html_url: `${i.web_url}#note_${x.id}`, user: { type: 'User' } }));
+  const notes = all.filter((x) => !x.system).reverse();
+  const may = new Map(await Promise.all([...new Set(notes.map((x) => x.author?.username ?? ''))].map(async (l) => [l, l ? await canWrite(repo, l) : false] as const)));
+  return notes.map((x) => {
+    const ok = may.get(x.author?.username ?? '');
+    return { body: x.body, created_at: x.created_at, html_url: `${i.web_url}#note_${x.id}`, user: { type: 'User', login: x.author?.username }, ...(ok === null ? {} : { author_association: ok ? 'MEMBER' : 'NONE' }) };
+  });
 }
 export async function addComment(repo: string, n: number, body: string) {
   await call('POST', `${proj(repo)}/issues/${n}/notes`, { body });

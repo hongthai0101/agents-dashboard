@@ -17,7 +17,8 @@ async function post<T>(url: string, data: unknown): Promise<T> {
   if (!res.ok) throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
   return body as T;
 }
-const path = (repo: string) => repo.split('/').map(encodeURIComponent).join('/');
+/** owner/name in a URL. A GitLab subgroup's extra slashes travel as `~` (repoOf in server/index.ts). */
+export const path = (repo: string) => { const [owner, ...rest] = repo.split('/'); return `${encodeURIComponent(owner)}/${encodeURIComponent(rest.join('~'))}`; };
 
 export const api = {
   repos: () => get<{ repos: RepoSummary[]; github: boolean }>('/api/repos'),

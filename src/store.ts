@@ -106,7 +106,7 @@ export const useMC = create<State>((set, get) => ({
       const start = repos.find((r) => r.repo === saved)?.repo ?? repos[0]?.repo;
       if (start && (start === early || (early && wanted !== early))) return;
       if (start) await get().loadRepo(start);
-      else set({ graph: null, repo: null, loading: false, error: github ? 'No repositories configured. Set MC_REPOS on the server.' : 'The server has no GitHub token, so no repositories can be read.' });
+      else set({ graph: null, repo: null, loading: false, error: github ? 'No repositories configured. Set MC_REPOS on the server.' : 'The server has no GitHub token or GitLab sign-in, so no repositories can be read.' });
     } catch (e) {
       set({ loading: false, error: (e as Error).message });
     }

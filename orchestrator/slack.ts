@@ -4,6 +4,7 @@
  * on its next check. The connection is Slack's Socket Mode, opened from this host, so nothing has to reach the host.
  */
 import type { AgentsConfig, SlackConfig } from '../shared/agents';
+import { forge } from '../shared/forge';
 import type { AgentQuestion } from '../shared/question';
 
 /* ---------- who ---------- */
@@ -95,7 +96,7 @@ export function noticeMessage(o: { repo: string; issue: number; w: Waiting; pers
       type: 'button', action_id: `mc-option-${i}`, value: plain(x, 1_900), text: { type: 'plain_text', text: plain(`${i + 1}. ${x}`, 72) }, ...(i === q.recommended ? { style: 'primary' } : {}),
     })) });
   }
-  const how = w.kind === 'ready' ? 'Merge it on GitHub, or reply in this thread to tell the agent what to change.'
+  const how = w.kind === 'ready' ? `Merge it on ${forge().name}, or reply in this thread to tell the agent what to change.`
     : w.kind === 'stop' ? 'Reply in this thread to tell the agent how to go on.' : `${full && q?.options.length ? 'Press a button, or reply' : 'Reply'} in this thread. Your answer is posted on the issue.`;
   blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: how }] });
   return { text: `${what}: #${o.issue} ${plain(w.title, 200)}`, blocks };

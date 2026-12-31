@@ -41,5 +41,5 @@ export function inScope(scope: IssueScope, issue: Parameters<typeof issueOwners>
 
 /** How the heartbeat and the start-up line say it. */
 export function describeScope(scope: IssueScope): string {
-  return scope.all ? 'every queued issue' : `issues of ${scope.logins.join(', ') || 'nobody (no GitHub login found)'}`;
+  return scope.all ? 'every queued issue' : `issues of ${scope.logins.join(', ') || 'nobody (no login found)'}`;
 }
