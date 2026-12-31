@@ -190,8 +190,34 @@ On the machine where agents will run:
 ## 6. Start the orchestrator
 
 ```bash
-npm run orchestrator -- --repo OWNER/NAME --checkout <checkout>
+npm run orchestrator -- --repo OWNER/NAME --checkout <checkout> --max-parallel 2
 ```
+
+`--max-parallel` is how many agents this machine runs at once. Leave it out to use the repository's `maxParallel`.
+
+**When the user asks for a number of agents on this machine,** look before you start:
+
+1. **Is one running here already?** Its process id is in `~/.mission-control/OWNER__NAME/orchestrator.pid`, and its heartbeat has this
+   machine's name (`hostname` without `.local`) and its `maxParallel`. If it runs with the right number, leave it alone. If the number
+   differs, start it again the way it was started, with the new number: the new one stops the old one, and running agents carry on.
+   If a launchd or systemd service runs it, change the number there, or the service starts the old one again.
+2. **Does the config set this machine's number?** `agents.hosts.<name>.maxParallel` and `agents.hostMaxParallel` win over the flag. If
+   one of them names this machine with another number, tell the user: it has to change there, by a pull request.
+3. **More than 9?** Each agent keeps a worktree until its PR merges, and 9 is the default limit: raise `agents.maxWorktrees` and the
+   start script's `MC_MAX_WORKTREES` too. Say what each agent costs in memory and in the Claude plan's limits.
+4. **Do other people run hosts for this repository?** All hosts share one queue, so this machine would also build their issues, on this
+   user's Claude plan. Unless `agents.issueScope` is set, ask whether to add `--issues mine`, which takes only issues this user opened
+   or that carry `mc:owner:<their login>`.
+
+**Start it so that it outlives this chat.** With tmux (`mc` is any name that is free):
+
+```bash
+tmux new-session -d -s mc -c ~/agents-dashboard "npm run orchestrator -- --repo OWNER/NAME --checkout <checkout> --max-parallel 2"
+```
+
+Without tmux, give the user the command to run in a terminal window of their own, and say that closing it stops the orchestrator.
+Don't start it as a background task of your session: it would end with the session. A sleeping laptop pauses it: on a Mac, put
+`caffeinate -i` in front of `npm` to keep it awake while it is plugged in and open. To stop it: `tmux kill-session -t mc`.
 
 Check: within a minute the repository gets an issue labelled `mc:orchestrator` (the heartbeat), and Mission Control's
 Orchestrator card says **online**. Keep it running with tmux, a launchd agent (macOS) or a systemd service (Linux);
