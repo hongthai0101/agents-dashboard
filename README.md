@@ -10,6 +10,8 @@ reviewers check every pull request, and you decide what merges.
 ![Mission Control with a sample backlog: the orchestrator card, recommended issues and agents at work on the graph](docs/screenshot.png)
 
 > Using an AI coding agent? Point it at [AGENT.md](AGENT.md) and it will set Mission Control up for you.
+>
+> Want the whole way of working, from idea to release? Read [AI-DLC.md](AI-DLC.md) (a proposed design; it says what works today).
 
 ## Try it in a minute (no setup)
 
