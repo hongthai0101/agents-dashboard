@@ -9,21 +9,21 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { closingPr } from './plan';
 import { mergeBaseLocally } from './forge-util';
-import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail } from './forge';
+import { withStderr, type CheckRun, type Forge, type ForgeComment, type ForgeIssue, type ForgePullDetail, type OpenPull } from './forge';
 
 const run$ = promisify(execFile);
 
 /* ---------- GitLab shapes and their mapping (pure, tested in forge-gitlab.test.ts) ---------- */
 export interface GlIssue {
   iid: number; title: string; state: 'opened' | 'closed'; description: string | null; labels: string[];
-  assignees?: { username: string }[]; milestone?: { title: string } | null; web_url?: string; project_id?: number;
+  assignees?: { username: string }[]; milestone?: { title: string; iid?: number } | null; web_url?: string; project_id?: number;
   link_type?: 'relates_to' | 'blocks' | 'is_blocked_by';
 }
 export interface GlMr {
   iid: number; state: 'opened' | 'closed' | 'merged' | 'locked'; sha: string; draft?: boolean; work_in_progress?: boolean;
   description: string | null; title?: string; source_branch: string; target_branch: string; labels?: string[];
   has_conflicts?: boolean; detailed_merge_status?: string; merge_status?: string;
-  merge_commit_sha?: string | null; squash_commit_sha?: string | null; source_project_id?: number; project_id?: number;
+  merge_commit_sha?: string | null; squash_commit_sha?: string | null; source_project_id?: number; project_id?: number; merged_at?: string | null;
   /** Commits the target has that the MR branch lacks (single-MR reads with include_diverged_commits_count). */
   diverged_commits_count?: number;
 }
@@ -34,7 +34,7 @@ export function glIssue(i: GlIssue): ForgeIssue {
   return {
     number: i.iid, title: i.title, state: i.state === 'opened' ? 'open' : 'closed', body: i.description ?? '',
     labels: i.labels.map((name) => ({ name })), assignees: (i.assignees ?? []).map((a) => ({ login: a.username })),
-    milestone: i.milestone ? { title: i.milestone.title } : null, openSubIssues: 0,
+    milestone: i.milestone ? { title: i.milestone.title, ...(i.milestone.iid !== undefined ? { number: i.milestone.iid } : {}) } : null, openSubIssues: 0,
   };
 }
 
@@ -46,7 +46,7 @@ export function glPull(m: GlMr): ForgePullDetail {
   return {
     number: m.iid,
     state: m.state === 'merged' ? 'MERGED' : m.state === 'opened' ? 'OPEN' : 'CLOSED',
-    headRefOid: m.sha, isDraft: !!(m.draft ?? m.work_in_progress), body: m.description ?? '',
+    headRefOid: m.sha, isDraft: !!(m.draft ?? m.work_in_progress), body: m.description ?? '', ...(m.merged_at ? { mergedAt: m.merged_at } : {}),
     mergeable: conflict ? 'CONFLICTING' : unknown ? 'UNKNOWN' : 'MERGEABLE',
     // Behind the target with no conflict: GitLab says need_rebase (fast-forward and semi-linear projects), and a
     // single-MR read counts the commits it lacks. Auto-merge and branch sync need this, as with GitHub's BEHIND.
@@ -139,6 +139,7 @@ export function gitlabForge(repo: string, checkout: string, home: string): Forge
       }
     },
 
+    allOpenIssues: async () => (await getAll<GlIssue>('issues?state=opened')).map(glIssue),
     openIssues: async (label) => (await getAll<GlIssue>(`issues?state=opened&labels=${encodeURIComponent(label)}`)).map(glIssue),
     issue: async (n) => glIssue(await get<GlIssue>(`issues/${n}`)),
     parent: async () => null,
@@ -156,7 +157,7 @@ export function gitlabForge(repo: string, checkout: string, home: string): Forge
 
     prsByHead: async (branch) => (await get<GlMr[]>(`merge_requests?source_branch=${encodeURIComponent(branch)}&state=all&per_page=5&order_by=created_at&sort=desc`)).map(glPull),
     pr,
-    openPrs: async () => (await get<GlMr[]>('merge_requests?state=opened&per_page=50')).map((m) => ({ number: m.iid, draft: !!(m.draft ?? m.work_in_progress) })),
+    openPrs: async () => (await getAll<GlMr>('merge_requests?state=opened')).map((m): OpenPull => ({ number: m.iid, draft: !!(m.draft ?? m.work_in_progress), title: m.title ?? '', body: m.description ?? '', sha: m.sha, branch: m.source_branch, base: m.target_branch, labels: m.labels ?? [], sameRepo: m.source_project_id === m.project_id })),
     prFiles: async (n) => [...new Set((await getAll<{ new_path: string; old_path: string }>(`merge_requests/${n}/diffs`)).flatMap((d) => [d.new_path, d.old_path]))],
     prComments: (n) => notes('merge_requests', n),
     prComment: async (n, body) => { await send('POST', `merge_requests/${n}/notes`, { body }); },

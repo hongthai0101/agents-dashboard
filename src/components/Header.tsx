@@ -1,6 +1,9 @@
+import { perspectives } from '../graph/layout';
 import { useMC } from '../store';
 
-export function Header({ view }: { view: 'graph' | 'architecture' }) {
+export type View = 'graph' | 'speed' | 'architecture';
+
+export function Header({ view }: { view: View }) {
   const s = useMC();
   const g = s.graph;
   const ex = g?.nodes.find((n) => n.stage === 'pr') ?? g?.nodes[0];
@@ -9,6 +12,7 @@ export function Header({ view }: { view: 'graph' | 'architecture' }) {
       <div className="brand"><span className="dot" aria-hidden="true" />{g ? `${g.config.name} Mission Control` : 'Mission Control'} <small>dev control center</small></div>
       <nav className="tabs" aria-label="Views">
         <a href="#graph" aria-current={view === 'graph' ? 'page' : undefined}>Issue graph</a>
+        <a href="#speed" aria-current={view === 'speed' ? 'page' : undefined}>Release speed</a>
         <a href="#architecture" aria-current={view === 'architecture' ? 'page' : undefined}>Architecture</a>
       </nav>
       {view === 'graph' && (
@@ -23,17 +27,25 @@ export function Header({ view }: { view: 'graph' | 'architecture' }) {
           {g && (
             <div className="seg" role="group" aria-label="Group by">
               <span className="seglab">Group by</span>
-              {g.groups.map((grp) => <button key={grp.id} aria-pressed={s.groupBy === grp.id} onClick={() => s.set({ groupBy: grp.id })}>{grp.label}</button>)}
+              {perspectives(g).map((grp) => <button key={grp.id} aria-pressed={s.groupBy === grp.id} onClick={() => s.set({ groupBy: grp.id })}>{grp.label}</button>)}
             </div>
           )}
           <div className="repo-pick">
-            <select aria-label="Repository" value={s.repo ?? ''} onChange={(e) => void s.loadRepo(e.target.value)}>
-              {s.repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo}</option>)}
-            </select>
+            <RepoSelect />
             <button className="ghost" onClick={() => s.set({ setupOpen: true })}>Connect repo</button>
           </div>
         </div>
       )}
+      {view === 'speed' && <div className="tools"><RepoSelect /></div>}
     </header>
+  );
+}
+
+function RepoSelect() {
+  const s = useMC();
+  return (
+    <select aria-label="Repository" value={s.repo ?? ''} onChange={(e) => void s.loadRepo(e.target.value)}>
+      {s.repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo}</option>)}
+    </select>
   );
 }

@@ -1,10 +1,14 @@
 import type { OrchestratorStatus, ThreadEntry } from '../shared/agents';
+import type { SpeedPayload } from '../shared/speed';
 import type { RepoConfig, RepoPayload, RepoSummary } from '../shared/types';
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `Request failed (${res.status})`, res.status);
   return body as T;
 }
 async function post<T>(url: string, data: unknown): Promise<T> {
@@ -18,6 +22,9 @@ const path = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
 export const api = {
   repos: () => get<{ repos: RepoSummary[]; github: boolean }>('/api/repos'),
   repo: (repo: string, fresh = false) => get<RepoPayload>(`/api/repos/${path(repo)}${fresh ? '?fresh=1' : ''}`),
+  text: (repo: string, n: number) => get<{ number: number; text: string }>(`/api/repos/${path(repo)}/issues/${n}/text`),
+  search: (repo: string, q: string) => get<{ issues: number[] }>(`/api/repos/${path(repo)}/search?q=${encodeURIComponent(q)}`),
+  speed: (repo: string) => get<SpeedPayload>(`/api/repos/${path(repo)}/speed`),
   detect: (repo: string) => get<{ config: RepoConfig; issueCount: number }>(`/api/detect/${path(repo)}`),
   readiness: (repo: string, n: number) => get<Readiness>(`/api/repos/${path(repo)}/issues/${n}/readiness`),
   dispatch: (repo: string, issues: number[], note: string, run: { model?: string; effort?: string } = {}) => post<{ results: DispatchResult[] }>(`/api/repos/${path(repo)}/dispatch`, { issues, note, ...run }),

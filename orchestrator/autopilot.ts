@@ -206,6 +206,11 @@ export interface AutoMergeConfig {
    * on its own, e.g. `"**\/migrations/**"`. It can only release built-in entries: `protect` always wins.
    */
   allow?: string[];
+  /**
+   * Merge through GitHub's merge queue (main's ruleset must require it; private repos need Enterprise Cloud): a ready PR is
+   * added to the queue instead of merged, and the queue tests and merges it with the PRs queued alongside it.
+   */
+  queue?: boolean;
 }
 
 /** The paths that need the maintainer for this repo: the built-in list minus `allow`, plus the repo's own `protect`. */
@@ -248,8 +253,12 @@ export interface MergeObservation {
   protect: string[];
   /** The maintainer's comments the agent hasn't handled yet. */
   peNotes: number;
+  /** An agent-question on the issue or PR that the maintainer hasn't answered by hand. */
+  openQuestion?: boolean;
   /** The default branch's own checks: failing, or still running (none reported yet counts as running). */
   main: { failing: string[]; pending: boolean };
+  /** The repo merges through GitHub's merge queue: the queue tests each PR on top of the latest base, so a PR that is only behind, or a base whose checks are still running, doesn't hold it. */
+  queue?: boolean;
 }
 
 /** Whether the orchestrator merges this PR now, and why not. Every safeguard must hold. */
@@ -259,13 +268,15 @@ export function mergeCheck(o: MergeObservation): { merge: boolean; why: string }
   if (o.state !== 'ready') return no('not ready');
   if (o.reviewedSha !== o.headSha) return no('the reviews are for another commit');
   if (!o.ci?.ok) return no('CI is not green');
-  if (o.behind || o.conflict) return no('not up to date with the base branch');
+  if (o.conflict) return no('it conflicts with the base branch');
+  if (o.behind && !o.queue) return no('not up to date with the base branch');
   if (o.labels.includes(HOLD_LABEL)) return no(`${owner()} put ${HOLD_LABEL} on it`);
   if (o.peNotes > 0) return no(`${owners()} latest comments aren't handled yet`);
+  if (o.openQuestion) return no(`the agent asked ${owner()} a question that has no answer yet`);
   if (o.headBranch === 'mc/decisions') return no(`the decisions log is merged by ${owner()}`);
   const prot = protectedFiles(o.files, o.protect);
   if (prot.length) return no(`it changes ${prot.length === 1 ? prot[0] : `${prot.length} files ${owner()} merges (${prot.slice(0, 3).join(', ')}${prot.length > 3 ? ', …' : ''})`}`);
   if (o.main.failing.length) return no(`the base branch is red (${o.main.failing.join(', ')})`);
-  if (o.main.pending) return no("the base branch's checks are still running");
+  if (o.main.pending && !o.queue) return no("the base branch's checks are still running");
   return { merge: true, why: 'every safeguard holds' };
 }

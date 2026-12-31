@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AGENT_STATES, EFFORTS, MODELS, REVIEW_KINDS, issueRunSettings, type ReviewKind, type ThreadEntry, type Verdict } from '../../shared/agents';
 import type { GraphNode } from '../../shared/types';
 import { api, type DispatchResult, type Readiness } from '../api';
-import { focusNode } from '../graph/Scene';
+import { focusNode } from '../graph/rig';
 import { getReadiness } from '../readiness';
 import { HEROES, heroFor, heroKey } from '../graph/heroes';
 import { useMC } from '../store';

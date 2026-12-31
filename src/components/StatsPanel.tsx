@@ -2,6 +2,7 @@ import { computeStats } from '../../shared/adapter';
 import { useMC } from '../store';
 import { OrchestratorCard } from './Agents';
 import { Recommended } from './Recommended';
+import { UsageCard } from './Usage';
 import { CRIT, PALETTE, PRIO_COLORS, WARN, colorOf, fmt } from '../theme';
 
 export function StatsPanel() {
@@ -20,6 +21,7 @@ export function StatsPanel() {
   return (
     <>
       <OrchestratorCard />
+      <UsageCard />
       <Recommended />
       <section>
         <div className="eyebrow">Telemetry <span>live · {source === 'gitlab' ? 'GitLab' : 'GitHub'}</span></div>

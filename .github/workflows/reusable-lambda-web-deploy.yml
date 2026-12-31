@@ -160,7 +160,10 @@ jobs:
             echo "Updating the AWS CLI (this runner's copy has no lambda-web)"
             curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "$RUNNER_TEMP/awscliv2.zip"
             unzip -q -o "$RUNNER_TEMP/awscliv2.zip" -d "$RUNNER_TEMP"
-            sudo "$RUNNER_TEMP/aws/install" --update
+            # Into the job's own folder, without sudo, so it works on self-hosted runners too.
+            "$RUNNER_TEMP/aws/install" --update --install-dir "$RUNNER_TEMP/aws-cli" --bin-dir "$RUNNER_TEMP/aws-bin"
+            echo "$RUNNER_TEMP/aws-bin" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/aws-bin:$PATH"
           fi
           aws --version
 

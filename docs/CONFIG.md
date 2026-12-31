@@ -1,10 +1,33 @@
 # Repo config reference
 
-Mission Control looks for a config in this order:
+Every config inherits from the public template, [`configs/template.json`](../configs/template.json), and only says what
+differs from it. Later layers win:
 
-1. `.github/control-center.json` on the repository's default branch
-2. `configs/<owner>__<repo>.json` in this app
-3. Auto-detected from the repository's issues (`detectConfig` in `shared/adapter.ts`)
+1. The template.
+2. `.github/control-center.json` on the repository's default branch (`.gitlab/control-center.json` on GitLab).
+3. The private config: `configs/<owner>__<repo>.json` in this app.
+
+Objects such as `agents` are merged key by key. A list (`statuses`, `dimensions`, `filters`, `links`, `claudeArgs`) or a
+single value replaces the one it overrides. A config with `dimensions` of its own doesn't need to repeat `primary`,
+`priority`, `filters` and `links`: the template's choices that don't fit those dimensions are dropped. A repository with
+neither 2 nor 3 gets a config detected from its issues (`detectConfig` in `shared/adapter.ts`).
+
+So this is a complete config:
+
+```json
+{ "name": "Acme Shop", "primary": "type" }
+```
+
+**Private configs are never committed.** Git ignores everything in `configs/` except the template. Other places for them:
+
+| Setting | |
+|---|---|
+| `MC_CONFIG_DIR` | Another folder with `<owner>__<repo>.json` files |
+| `MC_CONFIGS` | All of them as one JSON object, `{"owner/name": {…}}`, for a deployment without files of its own. On AWS it can be a key of the Secrets Manager secret ([CICD.md](CICD.md)) |
+
+A `/` in a GitLab subgroup also becomes `__`. The orchestrator reads the `agents` block the same way: the repository's
+file, with the private config in its own checkout of Mission Control (or `MC_CONFIGS`) on top. With several agent hosts,
+settings they must share belong in the repository's file.
 
 The server validates every config and returns a readable error if something is off.
 
@@ -51,7 +74,7 @@ Stages are fixed (`backlog`, `progress`, `pr`, `merged`) so stats, the live feed
 | `from` | Value |
 |---|---|
 | `status` | The resolved status id |
-| `milestone` | Milestone title, or "No milestone" |
+| `milestone` | Milestone title, or "No milestone". Used for filters, progress bars and recommendations; not offered as a perspective |
 | `assignee` | First assignee's login, or "unassigned" |
 | `label:<prefix>` | The part after `<prefix>:` on the first matching label, or "none" |
 

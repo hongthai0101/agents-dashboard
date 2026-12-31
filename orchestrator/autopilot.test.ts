@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROTECT, autoMergeProtect, mainFixStep, losesMainFixLock, mergeCheck, protectedFiles, checksPending, recordFlakes, requiredRuns, shouldRerun, type MainFix, type MainFixObservation, type MergeObservation } from './autopilot';
-import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, restPr, freeSlots, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
+import { behindPrs, checkBuckets, closingPr, codeChanged, inSystemService, restPr, runPr, freeSlots, hostMaxParallel, prCi, step, wantsRestart, type Observation, type Run, type SyncCandidate } from './plan';
 
 const now = Date.parse('2026-11-29T04:00:00Z');
 const fix = (o: Partial<MainFix> = {}): MainFix => ({ issue: 170, sha: 'm1', checks: ['web'], branch: 'mc/fix-main-m1', dir: '/w', pid: null, log: '', sessionId: 's', pr: 171, rounds: 0, since: '', ...o });
@@ -93,6 +93,13 @@ describe('auto-merge: app code only', () => {
   it('merges an app-code PR that meets every safeguard', () => {
     expect(mergeCheck(m())).toEqual({ merge: true, why: 'every safeguard holds' });
   });
+  it('with the merge queue, queues a PR that is only behind while the base checks still run, but never a conflicting one', () => {
+    expect(mergeCheck(m({ behind: true })).merge).toBe(false);
+    expect(mergeCheck(m({ main: { failing: [], pending: true } })).merge).toBe(false);
+    expect(mergeCheck(m({ queue: true, behind: true, main: { failing: [], pending: true } })).merge).toBe(true);
+    expect(mergeCheck(m({ queue: true, conflict: true })).merge).toBe(false);
+    expect(mergeCheck(m({ queue: true, main: { failing: ['ci-ok'], pending: false } })).merge).toBe(false);
+  });
   it.each([
     ['infra/src/stacks/compute-stack.ts'], ['.github/workflows/deploy.yml'], ['Dockerfile'], ['apps/api/alembic/versions/2026_x.py'],
     ['apps/api/src/shop_api/modules/payments/router.py'], ['docs/product/decisions.md'], ['docs/engineering/ci-cd.md'], ['CLAUDE.md'],
@@ -116,6 +123,10 @@ describe('auto-merge: app code only', () => {
       expect(autoMergeProtect({ allow: ['apps/checkout/**'], protect: ['apps/checkout/**'] })).toContain('apps/checkout/**');
     });
   });
+  it('says it waits for the maintainer\'s answer when an agent question is open', () => {
+    expect(mergeCheck(m({ openQuestion: true })).why).toMatch(/answer/);
+    expect(mergeCheck(m({ openQuestion: false })).merge).toBe(true);
+  });
   it('honours the repo\'s own protected paths', () => {
     expect(protectedFiles(['apps/checkout/src/pay.ts', 'apps/web/x.ts'], ['apps/checkout/**'])).toEqual(['apps/checkout/src/pay.ts']);
   });
@@ -129,6 +140,7 @@ describe('auto-merge: app code only', () => {
     ['conflict', { conflict: true }],
     ['on hold', { labels: ['mc:hold'] }],
     ['maintainer comment unhandled', { peNotes: 1 }],
+    ['an agent question is unanswered', { openQuestion: true }],
     ['decisions PR', { headBranch: 'mc/decisions' }],
     ['main red', { main: { failing: ['api'], pending: false } }],
     ['main still running', { main: { failing: [], pending: true } }],
@@ -223,6 +235,18 @@ describe('agent slots', () => {
   });
 });
 
+describe('per-host agent slots', () => {
+  it("lets the repo's hostMaxParallel cap a host over its --max-parallel flag, so a running host slows down without a redeploy", () => {
+    expect(hostMaxParallel({ host: 'build-box', flag: 8, perHost: { 'build-box': 5 }, repo: 3 })).toBe(5);
+    expect(hostMaxParallel({ host: 'dev-mac', flag: 1, perHost: { 'dev-mac': 0 }, repo: 3 })).toBe(0);
+  });
+  it('falls back to the flag, then the repo maxParallel, for hosts it does not name or bad values', () => {
+    expect(hostMaxParallel({ host: 'other', flag: 8, perHost: { 'build-box': 5 }, repo: 3 })).toBe(8);
+    expect(hostMaxParallel({ host: 'other', perHost: {}, repo: 4 })).toBe(4);
+    expect(hostMaxParallel({ host: 'build-box', flag: 8, perHost: { 'build-box': -1 } })).toBe(8);
+  });
+});
+
 describe('restarting the orchestrator remotely', () => {
   it('takes a "restart" comment on its heartbeat issue, but not its own comments or other words', () => {
     expect(wantsRestart('restart')).toBe(true);
@@ -253,6 +277,18 @@ describe("a PR's checks read over REST (GraphQL ran out on the EC2 host: every P
       .toMatchObject({ number: 7, state: 'OPEN', headRefOid: 'h', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', isDraft: false });
     expect(restPr({ number: 8, state: 'closed', merged_at: '2026-11-29', head: { sha: 'h' } }).state).toBe('MERGED');
     expect(restPr({ number: 9, state: 'open', merged_at: null, head: { sha: 'h' }, mergeable: false, mergeable_state: 'dirty' }).mergeable).toBe('CONFLICTING');
+  });
+
+  it("a run on a branch whose earlier PR already merged is not ended by that PR (an issue built in slices)", () => {
+    const merged = { number: 818, state: 'MERGED' as const, mergedAt: '2026-12-04T23:55:00Z' };
+    // The next slice started after PR 818 merged: that PR is not this run's.
+    expect(runPr([merged], '2026-12-05T01:13:00Z')).toBeUndefined();
+    // The run that opened it still sees it merge, and ends.
+    expect(runPr([merged], '2026-12-04T20:48:00Z')).toBe(merged);
+    // An open PR on the branch is the run's, whatever merged before.
+    const open = { number: 860, state: 'OPEN' as const, mergedAt: null };
+    expect(runPr([merged, open], '2026-12-05T01:13:00Z')).toBe(open);
+    expect(runPr([{ number: 5, state: 'CLOSED' as const, mergedAt: null }], '2026-12-05T01:13:00Z')?.number).toBe(5);
   });
 });
 

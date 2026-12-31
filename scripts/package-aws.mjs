@@ -15,6 +15,8 @@ await build({
   minify: true,
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
 });
-for (const dir of ['dist', 'configs']) cpSync(dir, `${out}/${dir}`, { recursive: true });
+cpSync('dist', `${out}/dist`, { recursive: true });
+// The public template, and on your own machine your private configs. Nothing else that is kept in configs/.
+cpSync('configs', `${out}/configs`, { recursive: true, filter: (f) => !/\.\w+$/.test(f) || f.endsWith('.json') });
 writeFileSync(`${out}/package.json`, JSON.stringify({ name: 'mission-control', private: true, type: 'module', main: 'server/index.js' }, null, 2));
 console.log(`Packaged ${out}/`);

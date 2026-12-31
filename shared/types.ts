@@ -17,7 +17,10 @@ export interface RawPR {
 export interface RawIssue {
   number: number;
   title: string;
-  body: string;
+  /** The text. Left out of the issue list the server sends (`refs` stands in for it) and read when an issue is opened. */
+  body?: string;
+  /** What the text mentions: `#123` and keys such as `PAY-3`. Used when `body` is left out. */
+  refs?: string[];
   state: 'open' | 'closed';
   stateReason?: 'completed' | 'not_planned' | 'reopened' | null;
   labels: { name: string }[];
@@ -27,6 +30,8 @@ export interface RawIssue {
   pull_request: RawPR | null;
   metrics: { loc: number; tests: number; failing: number };
   days_in_status: number;
+  /** ISO time of the last change of status the host shows; the server works out days_in_status from it. */
+  status_since?: string;
   project_status: string | null;
   parent?: number | null;
   url?: string;
@@ -72,8 +77,9 @@ export interface GraphNode {
   id: string;
   issue: number;
   title: string;
-  text: string;
-  body: string;
+  /** The description; null when it hasn't been read yet (see RawIssue.body). */
+  text: string | null;
+  refs: string[];
   status: string;
   stage: Stage;
   dim: Record<string, string>;
@@ -95,6 +101,8 @@ export interface GraphNode {
   age: number;
   url?: string;
   agent: AgentInfo;
+  /** A finished milestone folded into one node (shared/fold.ts): the ids of the issues it stands for. */
+  members?: string[];
 }
 export interface GraphLink {
   source: string;
@@ -127,4 +135,8 @@ export interface RepoPayload {
   /** The repository's web address, for links to its issues and change requests. */
   webUrl?: string;
   fetchedAt: string;
+  /** Set while issues are still being read for the first time: ask again for more. */
+  loading?: { loaded: number; total: number };
+  /** Why this is an older copy (a rate limit, the host is down). */
+  stale?: string;
 }
